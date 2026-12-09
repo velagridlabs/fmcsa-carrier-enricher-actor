@@ -167,7 +167,7 @@ Connect through the [Apify MCP server](https://mcp.apify.com) from Claude, Curso
 {
   "mcpServers": {
     "apify": {
-      "url": "https://mcp.apify.com/?actors=keratinous_molecule_o2d/fmcsa-carrier-enricher",
+      "url": "https://mcp.apify.com/?actors=velagrid/fmcsa-carrier-enricher",
       "headers": { "Authorization": "Bearer YOUR_APIFY_API_TOKEN" }
     }
   }

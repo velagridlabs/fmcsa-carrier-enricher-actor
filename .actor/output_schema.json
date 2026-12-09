@@ -1,0 +1,20 @@
+{
+  "$schema": "https://apify.com/schemas/v1/output.ide.json",
+  "actorOutputSchemaVersion": 1,
+  "title": "FMCSA Carrier, Insurance & Risk Bulk Enricher Output",
+  "description": "Enriched US motor carrier profiles with insurance filings, suspension notices, 24-month crash stats, and 0-100 double-brokering risk scores in the default dataset, plus a JSON run summary in the default key-value store.",
+  "properties": {
+    "overview": {
+      "type": "string",
+      "title": "Enriched Carriers",
+      "description": "Default dataset items containing one normalized record per carrier (census profile, BIPD insurance, authority revocations, 24-month crashes, and explainable 0-100 risk score).",
+      "template": "{{links.apiDefaultDatasetUrl}}/items?view=overview"
+    },
+    "summary": {
+      "type": "string",
+      "title": "Run Summary",
+      "description": "JSON summary of the Actor run (total inputs, enriched/not-found/error counts, charged events, budget status, and elapsed time) stored under OUTPUT in the default key-value store.",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/OUTPUT"
+    }
+  }
+}
