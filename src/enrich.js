@@ -1,0 +1,165 @@
+/** Resolve one input entry to census rows, then enrich each carrier from the supplemental files. */
+import * as queries from './queries.js';
+import {
+    canonicalId,
+    crashWindowStart,
+    emptyCrashes,
+    emptyInsurance,
+    emptyRevocations,
+    formatDocket,
+    normalizeCarrier,
+    normalizeCrashes,
+    normalizeInsurance,
+    normalizeRevocations,
+} from './normalize.js';
+import { evaluateRisk } from './risk.js';
+
+export const CARRIERSHIELD_BASE = 'https://deckme.io/carrier/';
+
+/** Every output row has the same keys, so the dataset schema always holds. */
+export function baseRecord(item, { status, warnings = [], asOf = new Date() }) {
+    return {
+        inputType: item.type,
+        inputValue: item.inputValue,
+        status,
+        dotNumber: null,
+        docketNumber: null,
+        legalName: null,
+        dbaName: null,
+        statusCode: null,
+        statusLabel: null,
+        operationType: null,
+        phyAddress: null,
+        phyCity: null,
+        phyState: null,
+        phone: null,
+        emailAddress: null,
+        powerUnits: null,
+        totalDrivers: null,
+        mcs150Date: null,
+        addDate: null,
+        authorityAgeDays: null,
+        safetyRating: null,
+        insurance: emptyInsurance('skipped'),
+        revocations: emptyRevocations('skipped'),
+        crashes: emptyCrashes('skipped'),
+        riskScore: null,
+        riskLevel: null,
+        riskFlags: [],
+        enrichmentWarnings: warnings,
+        carrierShieldUrl: null,
+        fetchedAt: asOf.toISOString(),
+    };
+}
+
+/**
+ * A docket can be listed on several USDOT registrations (reissued or duplicated entries). Pick one
+ * deterministically: docket active, then carrier active, then the newest registration.
+ */
+export function pickDocketMatch(rows, docket) {
+    const slotOf = (row) => [1, 2, 3].find((n) => (
+        String(row[`docket${n}prefix`] ?? '').toUpperCase() === docket.prefix
+        && canonicalId(row[`docket${n}`]) === docket.number
+    ));
+    const ranked = rows
+        .map((row) => ({ row, slot: slotOf(row) }))
+        .filter((entry) => entry.slot !== undefined && canonicalId(entry.row.dot_number))
+        .map((entry) => ({
+            ...entry,
+            rank: (String(entry.row[`docket${entry.slot}_status_code`] ?? '') === 'A' ? 2 : 0)
+                + (entry.row.status_code === 'A' ? 1 : 0),
+        }))
+        .sort((a, b) => b.rank - a.rank || Number(b.row.dot_number) - Number(a.row.dot_number));
+    if (!ranked.length) return null;
+    return {
+        row: ranked[0].row,
+        others: ranked.slice(1).map((entry) => canonicalId(entry.row.dot_number)),
+    };
+}
+
+/**
+ * @returns {Promise<Array<{ row: object, docketNumber: string|null, warnings: string[] }>>}
+ *          empty when nothing matches. Upstream failures throw.
+ */
+export async function resolveInput(item, { client, options }) {
+    if (item.type === 'dot') {
+        const rows = await client.query('census', queries.censusByDot(item.value));
+        return rows.slice(0, 1).map((row) => ({ row, docketNumber: null, warnings: [] }));
+    }
+
+    if (item.type === 'mc') {
+        const rows = await client.query('census', queries.censusByDocket(item.value));
+        const match = pickDocketMatch(rows, item.value);
+        if (!match) return [];
+        const warnings = match.others.length
+            ? [`${item.value.label} is also listed on USDOT ${match.others.join(', ')}; verify which one you mean.`]
+            : [];
+        return [{ row: match.row, docketNumber: formatDocket(item.value.prefix, item.value.number), warnings }];
+    }
+
+    const rows = await client.query(
+        'census',
+        queries.censusSearch(item.value, options.stateFilter, options.maxResultsPerQuery),
+    );
+    return rows
+        .slice(0, options.maxResultsPerQuery)
+        .filter((row) => canonicalId(row.dot_number))
+        .map((row) => ({ row, docketNumber: null, warnings: [] }));
+}
+
+/**
+ * Build the output record for one carrier. A failing supplemental dataset is reported as
+ * `unavailable` and never fails the whole record, unless every requested one fails: that is an
+ * upstream failure, so the record is `error` and is not billed.
+ */
+export async function enrichCarrier(item, match, { client, options, asOf = new Date() }) {
+    const carrier = normalizeCarrier(match.row, { asOf });
+    const dot = carrier.dotNumber;
+    const warnings = [...match.warnings];
+    let requested = 0;
+    let failed = 0;
+
+    const section = async (enabled, label, empty, load) => {
+        if (!enabled) return empty('skipped');
+        requested += 1;
+        try {
+            return await load();
+        } catch (err) {
+            failed += 1;
+            const reason = err?.name === 'UpstreamError' ? err.message : 'Unexpected response.';
+            warnings.push(`${label} data unavailable: ${reason}`);
+            return empty('unavailable');
+        }
+    };
+
+    const since = crashWindowStart(asOf);
+    const [insurance, revocations, crashes] = await Promise.all([
+        section(options.includeInsurance, 'Insurance', emptyInsurance, async () => (
+            normalizeInsurance(await client.query('insurance', queries.insuranceByDot(dot)), { asOf })
+        )),
+        section(options.includeRevocations, 'Revocation', emptyRevocations, async () => (
+            normalizeRevocations(await client.query('revocations', queries.revocationsByDot(dot)))
+        )),
+        section(options.includeCrashes, 'Crash', emptyCrashes, async () => {
+            const [summary, recent] = await Promise.all([
+                client.query('crashes', queries.crashSummary(dot, since)),
+                client.query('crashes', queries.crashRecent(dot, since)),
+            ]);
+            return normalizeCrashes(summary, recent);
+        }),
+    ]);
+
+    const allFailed = requested > 0 && failed === requested;
+    if (allFailed) warnings.push('All requested supplemental datasets failed. This record was not billed.');
+
+    return {
+        ...baseRecord(item, { status: allFailed ? 'error' : 'ok', warnings, asOf }),
+        ...carrier,
+        docketNumber: match.docketNumber ?? carrier.docketNumber,
+        insurance,
+        revocations,
+        crashes,
+        ...evaluateRisk({ record: match.row, insurance, revocations, crashes }, { asOf }),
+        carrierShieldUrl: `${CARRIERSHIELD_BASE}${dot}`,
+    };
+}

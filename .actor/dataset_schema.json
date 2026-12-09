@@ -1,0 +1,297 @@
+{
+  "actorSpecification": 1,
+  "fields": {
+    "type": "object",
+    "properties": {
+      "inputType": {
+        "type": "string",
+        "enum": [
+          "dot",
+          "mc",
+          "search"
+        ]
+      },
+      "inputValue": {
+        "type": "string"
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "not_found",
+          "error"
+        ]
+      },
+      "dotNumber": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "docketNumber": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "legalName": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "dbaName": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "statusCode": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "statusLabel": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "operationType": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "phyAddress": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "phyCity": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "phyState": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "phone": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "emailAddress": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "powerUnits": {
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "totalDrivers": {
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "mcs150Date": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "addDate": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "authorityAgeDays": {
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "safetyRating": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "insurance": {
+        "type": "object"
+      },
+      "revocations": {
+        "type": "object"
+      },
+      "crashes": {
+        "type": "object"
+      },
+      "riskScore": {
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "riskLevel": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "riskFlags": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "enrichmentWarnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "carrierShieldUrl": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "fetchedAt": {
+        "type": "string"
+      }
+    }
+  },
+  "views": {
+    "overview": {
+      "title": "Carrier overview",
+      "description": "Carrier identity, risk score and headline insurance, suspension and crash figures.",
+      "transformation": {
+        "flatten": [
+          "insurance",
+          "revocations",
+          "crashes"
+        ],
+        "fields": [
+          "legalName",
+          "dotNumber",
+          "docketNumber",
+          "status",
+          "riskScore",
+          "riskLevel",
+          "statusLabel",
+          "phyCity",
+          "phyState",
+          "powerUnits",
+          "totalDrivers",
+          "authorityAgeDays",
+          "insurance.maxCoverageUsd",
+          "revocations.count",
+          "crashes.count",
+          "phone",
+          "emailAddress",
+          "carrierShieldUrl",
+          "inputType",
+          "inputValue"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "legalName": {
+            "label": "Legal name",
+            "format": "text"
+          },
+          "dotNumber": {
+            "label": "USDOT",
+            "format": "text"
+          },
+          "docketNumber": {
+            "label": "Docket",
+            "format": "text"
+          },
+          "status": {
+            "label": "Result",
+            "format": "text"
+          },
+          "riskScore": {
+            "label": "Risk score",
+            "format": "number"
+          },
+          "riskLevel": {
+            "label": "Risk level",
+            "format": "text"
+          },
+          "statusLabel": {
+            "label": "FMCSA status",
+            "format": "text"
+          },
+          "phyCity": {
+            "label": "City",
+            "format": "text"
+          },
+          "phyState": {
+            "label": "State",
+            "format": "text"
+          },
+          "powerUnits": {
+            "label": "Power units",
+            "format": "number"
+          },
+          "totalDrivers": {
+            "label": "Drivers",
+            "format": "number"
+          },
+          "authorityAgeDays": {
+            "label": "Age (days)",
+            "format": "number"
+          },
+          "insurance.maxCoverageUsd": {
+            "label": "Max BIPD (USD)",
+            "format": "number"
+          },
+          "revocations.count": {
+            "label": "Suspension notices",
+            "format": "number"
+          },
+          "crashes.count": {
+            "label": "Crashes (24m)",
+            "format": "number"
+          },
+          "phone": {
+            "label": "Phone",
+            "format": "text"
+          },
+          "emailAddress": {
+            "label": "Email",
+            "format": "text"
+          },
+          "carrierShieldUrl": {
+            "label": "CarrierShield",
+            "format": "link"
+          },
+          "inputType": {
+            "label": "Input type",
+            "format": "text"
+          },
+          "inputValue": {
+            "label": "Input",
+            "format": "text"
+          }
+        }
+      }
+    }
+  }
+}

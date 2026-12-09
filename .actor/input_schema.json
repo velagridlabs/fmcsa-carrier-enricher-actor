@@ -1,0 +1,83 @@
+{
+  "title": "FMCSA Carrier, Insurance & Risk Bulk Enricher Input",
+  "description": "Provide at least one USDOT number, MC/MX/FF docket number or company name. Only successfully enriched carriers are billed.",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "dotNumbers": {
+      "title": "USDOT numbers",
+      "type": "array",
+      "description": "USDOT numbers, 1 to 9 digits each (e.g. 264184). Leading zeros and duplicates are removed.",
+      "editor": "stringList",
+      "prefill": ["264184"]
+    },
+    "mcNumbers": {
+      "title": "MC / MX / FF docket numbers",
+      "type": "array",
+      "description": "Docket numbers such as MC-133655, MC133655, MX-1234 or FF-1234. Bare digits are treated as MC numbers.",
+      "editor": "stringList"
+    },
+    "searchQueries": {
+      "title": "Company name searches",
+      "type": "array",
+      "description": "Legal or DBA name prefixes, 2 to 80 characters. Letters, digits, spaces and & . , - / are allowed, plus apostrophes inside words. Active carriers are returned first.",
+      "editor": "stringList"
+    },
+    "stateFilter": {
+      "title": "State filter (name searches only)",
+      "type": "string",
+      "description": "Optional 2-letter US, Canadian or Mexican state code, e.g. TX, WI or ON. Does not affect USDOT or docket lookups.",
+      "editor": "textfield",
+      "maxLength": 2
+    },
+    "maxResultsPerQuery": {
+      "title": "Max carriers per name search",
+      "type": "integer",
+      "description": "Maximum carriers returned for each company name search.",
+      "default": 10,
+      "minimum": 1,
+      "maximum": 50
+    },
+    "maxItems": {
+      "title": "Max records per run",
+      "type": "integer",
+      "description": "Hard cap on dataset records written by the run, including free not-found and error records.",
+      "default": 200,
+      "minimum": 1,
+      "maximum": 5000
+    },
+    "includeInsurance": {
+      "title": "Include insurance filings",
+      "type": "boolean",
+      "description": "Add active and pending insurance filings (BIPD, cargo, bond) from FMCSA's public insurance file.",
+      "default": true
+    },
+    "includeRevocations": {
+      "title": "Include suspension and revocation notices",
+      "type": "boolean",
+      "description": "Add operating authority suspension and revocation notices.",
+      "default": true
+    },
+    "includeCrashes": {
+      "title": "Include 24-month crash history",
+      "type": "boolean",
+      "description": "Add crash counts, fatalities, injuries, tow-aways and the most recent crash records.",
+      "default": true
+    },
+    "maxConcurrency": {
+      "title": "Max concurrency",
+      "type": "integer",
+      "description": "Number of inputs processed in parallel.",
+      "default": 3,
+      "minimum": 1,
+      "maximum": 10
+    },
+    "socrataAppToken": {
+      "title": "Socrata app token (optional)",
+      "type": "string",
+      "description": "Your own data.transportation.gov app token for higher rate limits. Stored encrypted and never logged.",
+      "editor": "textfield",
+      "isSecret": true
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "name": "fmcsa-carrier-enricher",
+  "title": "FMCSA Carrier, Insurance & Risk Bulk Enricher",
+  "description": "Bulk-vet US motor carriers by USDOT, MC or name: FMCSA census profile, insurance filings, suspension notices, 24-month crashes and an explainable 0-100 double-brokering risk score. Not-found and failed lookups are free.",
+  "seoTitle": "FMCSA Carrier Lookup & Double-Brokering Risk API",
+  "seoDescription": "Bulk USDOT and MC lookup with insurance filings, suspensions, crashes and a 0-100 carrier risk score from live FMCSA open data.",
+  "categories": ["BUSINESS", "LEAD_GENERATION", "AUTOMATION"],
+  "github_repo": "Kkordik/fmcsa-carrier-enricher-actor",
+  "ppe_event": {
+    "carrier-enriched": {
+      "eventTitle": "Carrier enriched",
+      "eventDescription": "One US motor carrier successfully enriched and delivered (status ok). Not-found, invalid and failed lookups are free.",
+      "eventPriceUsd": 0.004
+    }
+  },
+  "monetization_notes": [
+    "The price is a recommendation; if it changes, update the README pricing table to match.",
+    "Remove the synthetic 'apify-default-dataset-item' event: with it enabled, free not_found and error rows would be billed."
+  ],
+  "environment_variables": [
+    {
+      "name": "SOCRATA_APP_TOKEN",
+      "isSecret": true,
+      "optional": true,
+      "note": "Set in the Actor version settings for higher Socrata rate limits. Never commit it."
+    }
+  ],
+  "default_run_options": {
+    "build": "latest",
+    "memoryMbytes": 256,
+    "timeoutSecs": 3600
+  },
+  "test_input": {
+    "dotNumbers": ["264184", "999999999"],
+    "mcNumbers": ["MC-138328"],
+    "searchQueries": ["Schneider National"],
+    "maxResultsPerQuery": 3,
+    "maxItems": 10
+  },
+  "expected_test_result": "status SUCCEEDED; ok rows for USDOT 264184 and 53467 plus other Schneider National carriers; one not_found row for 999999999; carrier-enriched charged once per ok row only."
+}

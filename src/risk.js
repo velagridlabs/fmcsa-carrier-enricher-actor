@@ -1,0 +1,196 @@
+/**
+ * Deterministic 0-100 double-brokering and compliance risk score.
+ *
+ * Census rules mirror CarrierShield's risk engine point for point. Supplemental rules only fire on
+ * data actually returned: an unavailable or skipped dataset never adds or removes points.
+ */
+import { cleanInt, cleanStr, daysBetween, parseFmcsaDate } from './normalize.js';
+
+const FREE_WEBMAIL_DOMAINS = new Set([
+    'gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'aol.com', 'live.com', 'msn.com',
+    'icloud.com', 'ymail.com', 'protonmail.com', 'proton.me', 'mail.com', 'gmx.com',
+]);
+
+// Whitespace is collapsed before matching, so no unbounded quantifier is needed.
+const PO_BOX_RE = /(?:^|[ ,/#])(?:P\.? ?O\.? ?BOX|POST OFFICE BOX|POB [0-9]|PMB [0-9])(?:\b|$)/i;
+
+export function isPoBox(street) {
+    return PO_BOX_RE.test(street.slice(0, 200).split(/\s+/).join(' '));
+}
+
+export function scoreToLevel(score) {
+    if (score >= 70) return 'CRITICAL';
+    if (score >= 45) return 'HIGH';
+    if (score >= 25) return 'MODERATE';
+    return 'LOW';
+}
+
+const upper = (raw) => cleanStr(raw)?.toUpperCase() ?? '';
+const iso = (date) => date.toISOString().slice(0, 10);
+
+function censusRules(record, asOf, add) {
+    const statusCode = upper(record.status_code);
+    const isActive = statusCode === 'A';
+    const isUnsatisfactory = upper(record.safety_rating) === 'U';
+    // Stability credits must never offset an inactive or Unsatisfactory-rated registration.
+    const creditEligible = isActive && !isUnsatisfactory;
+
+    if (!isActive) {
+        const desc = {
+            I: 'Inactive (I)', O: 'Out of Service (O)', P: 'Pending (P)', '': 'Missing / Unverified',
+        }[statusCode] ?? `Non-Active (${statusCode})`;
+        add('INACTIVE_STATUS', 'critical', 45, 'Inactive FMCSA Operating Status',
+            `FMCSA status code is '${desc}' instead of Active ('A').`);
+    }
+
+    if (isUnsatisfactory) {
+        add('UNSATISFACTORY_SAFETY_RATING', 'critical', 45, 'Unsatisfactory FMCSA Safety Rating',
+            "FMCSA lists an 'Unsatisfactory' safety rating (see 49 CFR 385.13).");
+    }
+
+    const addDate = parseFmcsaDate(record.add_date);
+    if (addDate) {
+        const age = Math.max(0, daysBetween(addDate, asOf));
+        if (age < 90) {
+            add('NEW_AUTHORITY_90D', 'high', 25, 'Newly Registered Authority (< 90 Days)',
+                `Registration added on ${iso(addDate)} (${age} days ago).`);
+        } else if (age < 180) {
+            add('YOUNG_AUTHORITY_180D', 'moderate', 12, 'Young Operating Authority (< 180 Days)',
+                `Registration added on ${iso(addDate)} (${age} days ago).`);
+        } else if (age > 1095 && creditEligible) {
+            add('ESTABLISHED_AUTHORITY', 'positive', -8, 'Established Operating History (> 3 Years)',
+                `Active registration since ${iso(addDate)}.`);
+        }
+    }
+
+    const powerUnits = cleanInt(record.power_units) ?? 0;
+    const drivers = cleanInt(record.total_drivers) ?? 0;
+    if (powerUnits === 0 && isActive) {
+        add('ZERO_POWER_UNITS', 'high', 25, 'Zero Power Units on Active Carrier',
+            'FMCSA census lists 0 power units on an active registration, a common re-brokering red flag.');
+    } else if (powerUnits > 0 && drivers > powerUnits * 4) {
+        add('DRIVER_UNIT_ANOMALY', 'high', 15, 'Abnormal Driver-to-Truck Ratio',
+            `${drivers} drivers for ${powerUnits} power units (above the 4.0x threshold).`);
+    } else if (powerUnits >= 10 && creditEligible) {
+        add('LARGE_STABLE_FLEET', 'positive', -6, 'Substantial Active Fleet (10+ Power Units)',
+            `${powerUnits} power units and ${drivers} drivers on file.`);
+    }
+
+    const mcs150 = parseFmcsaDate(record.mcs150_date);
+    if (!mcs150) {
+        add('MISSING_MCS150', 'moderate', 12, 'Missing MCS-150 Biennial Filing Date',
+            'No MCS-150 update date is recorded in FMCSA census data.');
+    } else if (daysBetween(mcs150, asOf) > 730) {
+        add('OVERDUE_MCS150', 'high', 18, 'Overdue MCS-150 Filing (> 24 Months)',
+            `Last MCS-150 update was ${iso(mcs150)}.`);
+    }
+
+    const email = cleanStr(record.email_address)?.toLowerCase() ?? '';
+    const domain = email.includes('@') ? email.slice(email.lastIndexOf('@') + 1).trim() : '';
+    if (FREE_WEBMAIL_DOMAINS.has(domain)) {
+        add('FREE_WEBMAIL_DOMAIN', 'moderate', 8, 'Free Personal Webmail Domain',
+            `Registered contact uses '@${domain}' rather than a company domain.`);
+    }
+
+    const street = cleanStr(record.phy_street);
+    const issues = [];
+    if (!street || !cleanStr(record.phy_city) || !cleanStr(record.phy_state)) {
+        issues.push('incomplete physical business address');
+    } else if (isPoBox(street)) {
+        issues.push('PO Box / mail-drop street address');
+    }
+    if (['U', 'Y', 'YES', 'TRUE', '1'].includes(upper(record.undeliv_phy))) {
+        issues.push('FMCSA-flagged undeliverable physical address');
+    }
+    if (!cleanStr(record.phone) && !cleanStr(record.cell_phone)) issues.push('no registered telephone number');
+    if (issues.length) {
+        add('ADDRESS_OR_PHONE_GAP', 'moderate', 10, 'Physical Address or Contact Phone Anomaly',
+            `Detected ${issues.join('; ')}.`);
+    }
+
+    if (upper(record.prior_revoke_flag) === 'Y') {
+        add('PRIOR_REVOCATION_HISTORY', 'info', 0, 'Prior Revocation Flag on File',
+            'FMCSA indicates a prior revocation flag associated with this carrier record.');
+    }
+
+    const docketStatuses = [1, 2, 3].map((n) => upper(record[`docket${n}_status_code`])).filter(Boolean);
+    if (isActive && docketStatuses.length && docketStatuses.every((s) => s === 'I')) {
+        add('DOCKET_AUTHORITY_INACTIVE', 'info', 0, 'No Active MC / MX / FF Docket',
+            'The USDOT registration is active, but every docket number on file is marked Inactive.');
+    }
+
+    return { isActive, powerUnits, hasActiveDocket: docketStatuses.includes('A') };
+}
+
+function revocationRules(revocations, asOf, add) {
+    if (revocations?.status !== 'ok') return;
+    const recent = revocations.orders.filter((order) => {
+        const served = parseFmcsaDate(order.serveDate);
+        return served && daysBetween(served, asOf) <= 365;
+    });
+    const isVoluntary = (o) => /(?<!in)voluntary/i.test(o.description ?? '');
+    const involuntary = recent.filter((o) => /involuntary|revocation/i.test(o.description ?? '') && !isVoluntary(o));
+    const voluntary = recent.filter(isVoluntary);
+
+    if (involuntary.length) {
+        const latest = involuntary[0];
+        add('INVOLUNTARY_SUSPENSION_RECENT', 'high', 20, 'Involuntary Suspension Notice (12 Months)',
+            `Notice served ${latest.serveDate}${latest.effectiveDate ? `, effective ${latest.effectiveDate}` : ''}. `
+            + 'It may since have been resolved; confirm current authority status.');
+        const dates = new Set(involuntary.map((o) => o.serveDate));
+        if (dates.size >= 3) {
+            add('REPEATED_SUSPENSION_NOTICES', 'high', 10, 'Repeated Involuntary Suspension Notices',
+                `Involuntary notices served on ${dates.size} separate dates in the last 12 months.`);
+        }
+    }
+    if (voluntary.length) {
+        add('VOLUNTARY_SUSPENSION_RECENT', 'moderate', 5, 'Voluntary Authority Suspension (12 Months)',
+            `Voluntary suspension notice served ${voluntary[0].serveDate}.`);
+    }
+}
+
+function insuranceRules(insurance, census, add) {
+    if (insurance?.status !== 'ok') return;
+    if (insurance.activeBipd) {
+        const max = insurance.maxCoverageUsd;
+        // $300k is the lowest federal BIPD minimum for any for-hire property carrier.
+        if (max !== null && max < 300_000) {
+            add('BIPD_BELOW_FEDERAL_MINIMUM', 'high', 10, 'BIPD Coverage Below $300,000',
+                `Highest active BIPD filing on record is $${max}.`);
+        }
+    } else if (census.isActive && census.hasActiveDocket) {
+        // Zero points on purpose: the public file covers only part of the carriers that must file.
+        add('NO_BIPD_FILING_IN_PUBLIC_DATA', 'info', 0, 'No Active BIPD Filing in Public Dataset',
+            'This public file is incomplete, so verify insurance directly. No points are assigned.');
+    }
+}
+
+function crashRules(crashes, census, add) {
+    if (crashes?.status !== 'ok' || !crashes.count) return;
+    const { powerUnits } = census;
+    if (crashes.count >= 3 && powerUnits > 0 && crashes.count / powerUnits > 0.5) {
+        add('HIGH_CRASH_RATE', 'high', 10, 'High Crash Rate for Fleet Size',
+            `${crashes.count} crash records in 24 months for ${powerUnits} power units.`);
+    }
+    if (crashes.fatalities > 0) {
+        const smallFleet = powerUnits < 100;
+        add('FATAL_CRASH_24M', smallFleet ? 'moderate' : 'info', smallFleet ? 5 : 0, 'Fatal Crash in Last 24 Months',
+            `${crashes.fatalities} fatalities recorded. Crash records do not assign fault.`);
+    }
+}
+
+export function evaluateRisk({ record, insurance, revocations, crashes }, { asOf = new Date() } = {}) {
+    const riskFlags = [];
+    const add = (flagCode, severity, points, label, detail) => {
+        riskFlags.push({ code: flagCode, severity, points, label, detail });
+    };
+
+    const census = censusRules(record, asOf, add);
+    revocationRules(revocations, asOf, add);
+    insuranceRules(insurance, census, add);
+    crashRules(crashes, census, add);
+
+    const total = riskFlags.reduce((sum, flag) => sum + flag.points, 0);
+    const riskScore = Math.max(0, Math.min(100, total));
+    return { riskScore, riskLevel: scoreToLevel(riskScore), riskFlags };
+}

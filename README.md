@@ -1,0 +1,193 @@
+# FMCSA Carrier, Insurance & Risk Bulk Enricher
+
+**Bulk-vet US motor carriers by USDOT number, MC number or company name, by VelaGrid Labs.**
+
+Each carrier comes back as one structured record: census profile, insurance filings, operating authority suspension notices, 24-month crash history and a deterministic **0–100 double-brokering risk score** where every point is explained. Data is read live from FMCSA's open datasets on [data.transportation.gov](https://data.transportation.gov). No browser, no proxies, no FMCSA login.
+
+---
+
+## Use cases
+
+- **Freight brokers and 3PLs:** screen a carrier list before tendering loads; spot brand-new authorities, active registrations with zero trucks and recent suspension notices.
+- **Factoring and cargo insurance:** enrich a portfolio of USDOT numbers with fleet size, filings and crash counts.
+- **Compliance teams:** re-run your approved-carrier list on a schedule and review score changes.
+- **Sales and lead generation:** find carriers by name and state with registered phone, email and fleet size.
+- **AI agents:** give an assistant a "check this carrier" tool through MCP.
+
+---
+
+## Input
+
+Provide at least one of `dotNumbers`, `mcNumbers` or `searchQueries`.
+
+```json
+{
+  "dotNumbers": ["264184"],
+  "mcNumbers": ["MC-138328"],
+  "searchQueries": ["Schneider National"],
+  "stateFilter": "WI",
+  "maxResultsPerQuery": 5
+}
+```
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `dotNumbers` | string[] | | USDOT numbers (1–9 digits). Leading zeros and duplicates are removed. |
+| `mcNumbers` | string[] | | `MC-123456`, `MC123456`, `MX-…`, `FF-…`; bare digits mean MC. |
+| `searchQueries` | string[] | | Legal or DBA name **prefix**, 2–80 characters. Active carriers first. |
+| `stateFilter` | string | | 2-letter US/CA/MX code. Applies to name searches only. |
+| `maxResultsPerQuery` | integer 1–50 | `10` | Carriers per name search. |
+| `maxItems` | integer 1–5000 | `200` | Cap on records written, including free ones. |
+| `includeInsurance` | boolean | `true` | Insurance filings. |
+| `includeRevocations` | boolean | `true` | Suspension and revocation notices. |
+| `includeCrashes` | boolean | `true` | 24-month crash history. |
+| `maxConcurrency` | integer 1–10 | `3` | Inputs processed in parallel. |
+| `socrataAppToken` | secret string | | Optional data.transportation.gov app token. |
+
+---
+
+## Output
+
+One record per carrier. A carrier matched by several inputs appears (and is billed) once; USDOT lookups take precedence over docket lookups, then name searches. If a docket number is listed on several USDOT registrations, the active one is returned and the others are named in `enrichmentWarnings`.
+
+Abridged example from a live run (contact email replaced):
+
+```json
+{
+  "inputType": "mc",
+  "inputValue": "MC-138328",
+  "status": "ok",
+  "dotNumber": "53467",
+  "docketNumber": "MC-138328",
+  "legalName": "WERNER ENTERPRISES INC",
+  "statusCode": "A",
+  "statusLabel": "Active",
+  "operationType": "Interstate",
+  "phyAddress": "14507 FRONTIER ROAD",
+  "phyCity": "OMAHA",
+  "phyState": "NE",
+  "phone": "(402) 895-6640",
+  "emailAddress": "contact@example.com",
+  "powerUnits": 9863,
+  "totalDrivers": 9107,
+  "mcs150Date": "2024-07-23",
+  "addDate": "1974-06-01",
+  "authorityAgeDays": 19183,
+  "safetyRating": "Satisfactory",
+  "insurance": {
+    "status": "ok",
+    "activeBipd": true,
+    "activeBipdPolicyCount": 3,
+    "policyCount": 4,
+    "maxCoverageUsd": 4000000,
+    "insurers": ["Ace American Insurance Company", "Self-Insured", "Palisades Insurance Company"],
+    "filings": [
+      {
+        "formCode": "BMC-91X",
+        "type": "BIPD",
+        "coverageClass": "Excess",
+        "coverageUsd": 4000000,
+        "effectiveDate": "2025-08-01",
+        "insurer": "Ace American Insurance Company",
+        "state": "active"
+      }
+    ]
+  },
+  "revocations": { "status": "ok", "count": 0, "recentOrderDate": null, "orders": [] },
+  "crashes": { "status": "ok", "windowMonths": 24, "count": 695, "fatalities": 11, "injuries": 315, "towAways": 671 },
+  "riskScore": 4,
+  "riskLevel": "LOW",
+  "riskFlags": [
+    { "code": "OVERDUE_MCS150", "severity": "high", "points": 18, "label": "Overdue MCS-150 Filing (> 24 Months)", "detail": "Last MCS-150 update was 2024-07-23." }
+  ],
+  "enrichmentWarnings": [],
+  "carrierShieldUrl": "https://deckme.io/carrier/53467",
+  "fetchedAt": "2026-12-08T21:19:10.768Z"
+}
+```
+
+`status` is `ok`, `not_found` or `error`. Each of `insurance`, `revocations` and `crashes` has its own `status`: `ok`, `unavailable` (the source failed) or `skipped`.
+
+---
+
+## Risk score
+
+Points are added up and clamped to 0–100: **LOW** 0–24, **MODERATE** 25–44, **HIGH** 45–69, **CRITICAL** 70+.
+
+| Signal | Points |
+| --- | --- |
+| USDOT not active | +45 |
+| Unsatisfactory safety rating | +45 |
+| Registration younger than 90 days / 180 days | +25 / +12 |
+| Active carrier with 0 power units | +25 |
+| More than 4 drivers per power unit | +15 |
+| MCS-150 older than 24 months / missing | +18 / +12 |
+| Free webmail contact address | +8 |
+| PO box, incomplete or undeliverable address, or no phone | +10 |
+| Involuntary suspension notice in the last 12 months | +20 |
+| Involuntary notices on 3 or more dates | +10 more |
+| Voluntary suspension in the last 12 months | +5 |
+| Active BIPD filing below $300,000 | +10 |
+| 3+ crashes and more than 0.5 per power unit (24 months) | +10 |
+| Fatal crash, fleet under 100 units | +5 |
+| Active, not rated Unsatisfactory, over 3 years registered | −8 |
+| Active, not rated Unsatisfactory, 10+ power units, no driver anomaly | −6 |
+
+A dataset that is unavailable or skipped never changes the score. The registration-data rules match [CarrierShield](https://deckme.io); this Actor adds the suspension, insurance and crash rules, so its score can be higher than the website's.
+
+---
+
+## Read this before relying on the data
+
+- **Insurance:** FMCSA's public insurance file does **not** cover every carrier. "No filing found" is **not** proof a carrier is uninsured, so it adds **0 points**. Always check the certificate of insurance.
+- **Suspensions:** the public file starts in May 2026 and lists notices, which may since have been resolved.
+- **Crashes:** records do not assign fault. Large fleets have large raw counts.
+- The score is an automated screening aid built from public records. It is not legal advice, a credit rating, insurance verification or a finding of fraud. Verify operating authority and insurance directly before tendering freight.
+
+---
+
+## Pay-per-Event pricing
+
+| Event | Price | Charged when |
+| --- | --- | --- |
+| `carrier-enriched` | **$0.004 per carrier** ($4 per 1,000) | A carrier record is delivered with `status: "ok"`. |
+
+- **$0 for not-found, invalid input and failed lookups.** If every requested supplemental source fails for a carrier, the record is returned as `error` and not charged.
+- If only some supplemental sources fail, the record is delivered as `ok` (charged), with the missing section marked `unavailable`.
+- Set a maximum total charge on the run; the Actor stops cleanly when it is reached.
+- Progress is saved across platform migrations, so a carrier is not billed twice within a run.
+
+---
+
+## Use with AI agents (MCP)
+
+Connect through the [Apify MCP server](https://mcp.apify.com) from Claude, Cursor or any MCP client:
+
+```json
+{
+  "mcpServers": {
+    "apify": {
+      "url": "https://mcp.apify.com/?actors=keratinous_molecule_o2d/fmcsa-carrier-enricher",
+      "headers": { "Authorization": "Bearer YOUR_APIFY_API_TOKEN" }
+    }
+  }
+}
+```
+
+Example prompt: *"Check MC-138328 and USDOT 264184. Which has the higher double-brokering risk, and why?"*
+
+---
+
+## Need a single lookup or a REST API?
+
+[**CarrierShield**](https://deckme.io) by VelaGrid Labs offers free web lookups (for example [deckme.io/carrier/264184](https://deckme.io/carrier/264184)) and a [REST API](https://deckme.io/docs).
+
+---
+
+## Security and reliability
+
+- Requests go only to `data.transportation.gov` over HTTPS, with redirects refused, timeouts, a response size cap and jittered retries on 429/5xx.
+- Identifiers are digits-only and search text is whitelisted and escaped before it reaches a query.
+- The optional app token is stored as a secret input and never logged.
+
+Built and maintained by **VelaGrid Labs**. Not affiliated with or endorsed by the FMCSA or the U.S. Department of Transportation.

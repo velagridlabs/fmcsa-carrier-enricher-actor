@@ -1,0 +1,103 @@
+/**
+ * SoQL parameter builders. Callers pass validated values; each builder re-asserts the shape of
+ * anything it interpolates, so a validation bug upstream cannot become an injection.
+ */
+import { VALID_STATE_CODES, sanitizeSearchQuery } from './input.js';
+
+export const INSURANCE_ROW_LIMIT = 500;
+export const REVOCATION_ROW_LIMIT = 200;
+export const RECENT_CRASH_LIMIT = 10;
+
+const DIGITS_RE = /^[0-9]{1,9}$/;
+
+function assertDigits(value) {
+    if (typeof value !== 'string' || !DIGITS_RE.test(value)) throw new Error('Expected a digits-only identifier.');
+    return value;
+}
+
+export function escapeSoqlLiteral(value) {
+    return value.replaceAll("'", "''");
+}
+
+/**
+ * Text columns could carry zero-padded identifiers (legacy FMCSA L&I files padded to 6-8 digits).
+ * The live datasets are currently unpadded; querying both forms costs nothing and stays correct.
+ */
+export function paddedVariants(digits, widths) {
+    assertDigits(digits);
+    return [...new Set([digits, ...widths.map((width) => digits.padStart(width, '0'))])];
+}
+
+const quotedList = (values) => values.map((v) => `'${v}'`).join(',');
+
+const usdotClause = (column, dot) => `${column} in (${quotedList(paddedVariants(dot, [8]))})`;
+
+export function censusByDot(dot) {
+    // census.dot_number is numeric and is passed as a plain parameter (no SoQL interpolation).
+    return { dot_number: assertDigits(dot), $limit: 1 };
+}
+
+export function censusByDocket({ prefix, number }) {
+    if (!['MC', 'MX', 'FF'].includes(prefix)) throw new Error('Unsupported docket prefix.');
+    const values = quotedList(paddedVariants(number, [6, 7]));
+    const clause = [1, 2, 3]
+        .map((n) => `(docket${n}prefix = '${prefix}' AND docket${n} in (${values}))`)
+        .join(' OR ');
+    return { $where: clause, $order: 'dot_number', $limit: 25 };
+}
+
+export function censusSearch(query, state, limit) {
+    const clean = sanitizeSearchQuery(query);
+    if (clean === null) throw new Error('Unsafe search query.');
+    if (state && !VALID_STATE_CODES.has(state)) throw new Error('Unsafe state code.');
+    const bounded = Math.min(50, Math.max(1, Math.trunc(limit)));
+
+    // A digits-only query is a USDOT lookup, matching the CarrierShield search box.
+    if (DIGITS_RE.test(clean)) {
+        return { dot_number: clean, $limit: 1, ...(state ? { phy_state: state } : {}) };
+    }
+
+    const literal = escapeSoqlLiteral(clean.toUpperCase());
+    let where = `(starts_with(upper(legal_name), '${literal}') OR starts_with(upper(dba_name), '${literal}'))`;
+    if (state) where += ` AND phy_state = '${state}'`;
+    // 'A' sorts before 'I' and 'P', so active carriers come first and results are stable.
+    return { $where: where, $order: 'status_code, dot_number', $limit: bounded };
+}
+
+export function insuranceByDot(dot) {
+    return {
+        $where: usdotClause('usdot_number', dot),
+        $order: 'effective_date DESC, policy_no, ins_form_code',
+        $limit: INSURANCE_ROW_LIMIT,
+    };
+}
+
+export function revocationsByDot(dot) {
+    return {
+        $where: usdotClause('usdot_number', dot),
+        $order: 'order1_serve_date DESC, docket_number',
+        $limit: REVOCATION_ROW_LIMIT,
+    };
+}
+
+function crashWhere(dot, since) {
+    if (!/^[0-9]{8}$/.test(since)) throw new Error('Expected a YYYYMMDD date.');
+    return `${usdotClause('dot_number', dot)} AND report_date >= '${since}'`;
+}
+
+export function crashSummary(dot, since) {
+    return {
+        $select: 'count(*) as crash_count, sum(fatalities::number) as fatalities, '
+            + "sum(injuries::number) as injuries, count(case(tow_away = 'Y', 1)) as tow_aways",
+        $where: crashWhere(dot, since),
+    };
+}
+
+export function crashRecent(dot, since) {
+    return {
+        $select: 'crash_id,report_number,report_date,report_state,city,fatalities,injuries,tow_away,federal_recordable',
+        $where: crashWhere(dot, since),
+        $order: 'report_date DESC, crash_id DESC',
+        $limit: RECENT_CRASH_LIMIT,
+    };
+}

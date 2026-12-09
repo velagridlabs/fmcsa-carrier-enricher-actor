@@ -1,0 +1,23 @@
+{
+  "name": "fmcsa-carrier-enricher-actor",
+  "version": "1.0.0",
+  "description": "FMCSA Carrier, Insurance & Risk Bulk Enricher by VelaGrid Labs \u2014 USDOT / MC / name lookups with insurance filings, suspensions, crashes and a deterministic 0-100 double-brokering risk score.",
+  "type": "module",
+  "main": "src/main.js",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test test/*.test.js"
+  },
+  "author": "VelaGrid Labs",
+  "license": "ISC",
+  "dependencies": {
+    "apify": "^3.8.0"
+  },
+  "overrides": {
+    "basic-ftp": "^6.2.6",
+    "minimatch": "^11.0.12"
+  }
+}
