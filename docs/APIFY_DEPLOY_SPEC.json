@@ -5,7 +5,7 @@
   "seoTitle": "FMCSA Carrier Lookup & Double-Brokering Risk API",
   "seoDescription": "Bulk USDOT and MC lookup with insurance filings, suspensions, crashes and a 0-100 carrier risk score from live FMCSA open data.",
   "categories": ["BUSINESS", "LEAD_GENERATION", "AUTOMATION"],
-  "github_repo": "Kkordik/fmcsa-carrier-enricher-actor",
+  "github_repo": "velagridlabs/fmcsa-carrier-enricher-actor",
   "ppe_event": {
     "carrier-enriched": {
       "eventTitle": "Carrier enriched",
