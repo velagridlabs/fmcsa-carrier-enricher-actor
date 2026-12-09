@@ -1,9 +1,9 @@
 {
   "name": "fmcsa-carrier-enricher",
   "title": "FMCSA Carrier, Insurance & Risk Bulk Enricher",
-  "description": "Bulk-vet US motor carriers by USDOT, MC or name: FMCSA census profile, insurance filings, suspension notices, 24-month crashes and an explainable 0-100 double-brokering risk score. Not-found and failed lookups are free.",
-  "seoTitle": "FMCSA Carrier Lookup & Double-Brokering Risk API",
-  "seoDescription": "Bulk USDOT and MC lookup with insurance filings, suspensions, crashes and a 0-100 carrier risk score from live FMCSA open data.",
+  "description": "Zero-maintenance bulk FMCSA carrier vetting: joins authoritative U.S. DOT census, BIPD insurance filings, suspension notices, and 24-month crashes into one audit-ready record with a deterministic 0-100 double-brokering risk score. Not-found and failed lookups are free.",
+  "seoTitle": "FMCSA Carrier Vetting, Insurance & Risk Pipeline & MCP",
+  "seoDescription": "Bulk USDOT & MC vetting with authoritative FMCSA census, insurance filings, suspensions, 24m crashes & 0-100 risk score for workflows and MCP agents. $4/1k.",
   "categories": ["BUSINESS", "LEAD_GENERATION", "AUTOMATION"],
   "github_repo": "velagridlabs/fmcsa-carrier-enricher-actor",
   "ppe_event": {

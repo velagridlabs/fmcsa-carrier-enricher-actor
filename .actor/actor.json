@@ -2,7 +2,7 @@
   "actorSpecification": 1,
   "name": "fmcsa-carrier-enricher",
   "title": "FMCSA Carrier, Insurance & Risk Bulk Enricher",
-  "description": "Bulk-enrich US motor carriers by USDOT, MC or company name from live FMCSA open data: census profile, insurance filings, suspension notices, 24-month crashes and a deterministic 0-100 double-brokering risk score. By VelaGrid Labs.",
+  "description": "Zero-maintenance bulk FMCSA carrier vetting: joins authoritative U.S. DOT census, BIPD insurance filings, authority suspension notices, and 24-month crash records with an explainable 0-100 double-brokering risk score for workflows and MCP agents. By VelaGrid Labs.",
   "version": "1.0",
   "buildTag": "latest",
   "input": "./input_schema.json",
