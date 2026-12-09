@@ -41,7 +41,7 @@ test('full enrichment produces a schema-conforming ok record', async () => {
     assert.equal(record.insurance.maxCoverageUsd, 1_000_000);
     assert.equal(record.revocations.count, 0);
     assert.equal(record.crashes.count, 0);
-    assert.equal(record.carrierShieldUrl, 'https://deckme.io/carrier/264184');
+    assert.equal(record.carrierShieldUrl, 'https://carriershield.velagridlabs.com/carrier/264184');
     assert.equal(record.riskScore, 0);
     assert.deepEqual(record.enrichmentWarnings, []);
     assertMatchesSchema(record);

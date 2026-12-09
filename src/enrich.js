@@ -14,7 +14,7 @@ import {
 } from './normalize.js';
 import { evaluateRisk } from './risk.js';
 
-export const CARRIERSHIELD_BASE = 'https://deckme.io/carrier/';
+export const CARRIERSHIELD_BASE = 'https://carriershield.velagridlabs.com/carrier/';
 
 /** Every output row has the same keys, so the dataset schema always holds. */
 export function baseRecord(item, { status, warnings = [], asOf = new Date() }) {

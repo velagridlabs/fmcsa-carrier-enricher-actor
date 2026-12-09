@@ -101,7 +101,7 @@ Abridged example from a live run (contact email replaced):
     { "code": "OVERDUE_MCS150", "severity": "high", "points": 18, "label": "Overdue MCS-150 Filing (> 24 Months)", "detail": "Last MCS-150 update was 2024-07-23." }
   ],
   "enrichmentWarnings": [],
-  "carrierShieldUrl": "https://deckme.io/carrier/53467",
+  "carrierShieldUrl": "https://carriershield.velagridlabs.com/carrier/53467",
   "fetchedAt": "2026-12-08T21:19:10.768Z"
 }
 ```
@@ -133,7 +133,7 @@ Points are added up and clamped to 0–100: **LOW** 0–24, **MODERATE** 25–44
 | Active, not rated Unsatisfactory, over 3 years registered | −8 |
 | Active, not rated Unsatisfactory, 10+ power units, no driver anomaly | −6 |
 
-A dataset that is unavailable or skipped never changes the score. The registration-data rules match [CarrierShield](https://deckme.io); this Actor adds the suspension, insurance and crash rules, so its score can be higher than the website's.
+A dataset that is unavailable or skipped never changes the score. The registration-data rules match [CarrierShield](https://carriershield.velagridlabs.com); this Actor adds the suspension, insurance and crash rules, so its score can be higher than the website's.
 
 ---
 
@@ -180,7 +180,7 @@ Example prompt: *"Check MC-138328 and USDOT 264184. Which has the higher double-
 
 ## Need a single lookup or a REST API?
 
-[**CarrierShield**](https://deckme.io) by VelaGrid Labs offers free web lookups (for example [deckme.io/carrier/264184](https://deckme.io/carrier/264184)) and a [REST API](https://deckme.io/docs).
+[**CarrierShield**](https://carriershield.velagridlabs.com) by VelaGrid Labs offers free web lookups (for example [carriershield.velagridlabs.com/carrier/264184](https://carriershield.velagridlabs.com/carrier/264184)) and a [REST API](https://carriershield.velagridlabs.com/docs).
 
 ---
 
