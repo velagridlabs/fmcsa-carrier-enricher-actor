@@ -1,5 +1,7 @@
 # FMCSA Carrier, Insurance & Risk Bulk Enricher
 
+> **Public Beta:** Verify critical outputs independently while active hardening is underway.
+
 **Zero-maintenance bulk vetting for U.S. motor carriers — USDOT/MC lookup, 4-registry compliance enrichment, and deterministic 0–100 double-brokering risk scoring, by [VelaGrid Labs](https://velagridlabs.com).**
 
 Each carrier comes back as one audit-ready structured record: FMCSA census profile, BIPD insurance filings, operating authority suspension notices, 24-month crash history, and an explainable **0–100 double-brokering risk score** where every point is documented. Grounded in authoritative U.S. DOT / FMCSA federal compliance records with zero LLM hallucinations — connect in 30 seconds for bulk batches, scheduled carrier-list re-checks, webhooks, n8n/Make, or AI agents over MCP without maintaining multi-dataset joins or rate-limit handling yourself.
