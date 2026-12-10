@@ -2,12 +2,12 @@
   "$schema": "https://apify.com/schemas/v1/output.ide.json",
   "actorOutputSchemaVersion": 1,
   "title": "FMCSA Carrier, Insurance & Risk Bulk Enricher Output",
-  "description": "Enriched US motor carrier profiles with insurance filings, suspension notices, 24-month crash stats, and 0-100 double-brokering risk scores in the default dataset, plus a JSON run summary in the default key-value store.",
+  "description": "Enriched US motor carrier profiles with federal out-of-service orders, operating-authority status, insurance filings, suspension notices, 24-month crash stats, and 0-100 double-brokering risk scores in the default dataset, plus a JSON run summary in the default key-value store.",
   "properties": {
     "overview": {
       "type": "string",
       "title": "Enriched Carriers",
-      "description": "Default dataset items containing one normalized record per carrier (census profile, BIPD insurance with activeBipd true/false/null and BMC-35 cancellations read as cancelled coverage, authority revocations, 24-month crashes, and explainable 0-100 risk score).",
+      "description": "Default dataset items containing one normalized record per carrier (census profile, operating status, federal out-of-service orders forced to CRITICAL while in effect, operating-authority status, BIPD insurance with activeBipd true/false/null and BMC-35 cancellations read as cancelled coverage, authority revocations, 24-month crashes, and explainable 0-100 risk score).",
       "template": "{{links.apiDefaultDatasetUrl}}/items?view=overview"
     },
     "summary": {

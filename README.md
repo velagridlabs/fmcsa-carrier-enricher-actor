@@ -2,15 +2,15 @@
 
 > **Public Beta:** Verify critical outputs independently while active hardening is underway.
 
-**Zero-maintenance bulk vetting for U.S. motor carriers — USDOT/MC lookup, 4-registry compliance enrichment, and deterministic 0–100 double-brokering risk scoring, by [VelaGrid Labs](https://velagridlabs.com).**
+**Zero-maintenance bulk vetting for U.S. motor carriers — USDOT/MC lookup, 6-registry compliance enrichment, and deterministic 0–100 double-brokering risk scoring, by [VelaGrid Labs](https://velagridlabs.com).**
 
-Each carrier comes back as one audit-ready structured record: FMCSA census profile, BIPD insurance filings, operating authority suspension notices, 24-month crash history, and an explainable **0–100 double-brokering risk score** where every point is documented. Grounded in authoritative U.S. DOT / FMCSA federal compliance records with zero LLM hallucinations — connect in 30 seconds for bulk batches, scheduled carrier-list re-checks, webhooks, n8n/Make, or AI agents over MCP without maintaining multi-dataset joins or rate-limit handling yourself.
+Each carrier comes back as one audit-ready structured record: FMCSA census profile, federal out-of-service orders, operating-authority status, BIPD insurance filings, operating authority suspension notices, 24-month crash history, and an explainable **0–100 double-brokering risk score** where every point is documented. Grounded in authoritative U.S. DOT / FMCSA federal compliance records with zero LLM hallucinations — connect in 30 seconds for bulk batches, scheduled carrier-list re-checks, webhooks, n8n/Make, or AI agents over MCP without maintaining multi-dataset joins or rate-limit handling yourself.
 
 ---
 
 ## Use cases
 
-- **Freight brokers and 3PLs:** screen a carrier list before tendering loads; spot brand-new authorities, active registrations with zero trucks and recent suspension notices.
+- **Freight brokers and 3PLs:** screen a carrier list before tendering loads; catch carriers under a federal out-of-service order or without active operating authority, spot brand-new authorities, active registrations with zero trucks and recent suspension notices.
 - **Factoring and cargo insurance:** enrich a portfolio of USDOT numbers with fleet size, filings and crash counts.
 - **Compliance teams:** re-run your approved-carrier list on a schedule and review score changes.
 - **Sales and lead generation:** find carriers by name and state with registered phone, email and fleet size.
@@ -64,6 +64,9 @@ Abridged example from a live run (contact email replaced):
   "legalName": "WERNER ENTERPRISES INC",
   "statusCode": "A",
   "statusLabel": "Active",
+  "usdotStatusLabel": "Active",
+  "operatingStatus": "ACTIVE",
+  "operatingStatusLabel": "Active",
   "operationType": "Interstate",
   "phyAddress": "14507 FRONTIER ROAD",
   "phyCity": "OMAHA",
@@ -102,6 +105,8 @@ Abridged example from a live run (contact email replaced):
   },
   "revocations": { "status": "ok", "count": 0, "recentOrderDate": null, "orders": [] },
   "crashes": { "status": "ok", "windowMonths": 24, "count": 695, "fatalities": 11, "injuries": 315, "towAways": 671 },
+  "outOfService": { "status": "ok", "inEffect": false, "activeOrderCount": 0, "rescindedOrderCount": 0, "orders": [] },
+  "operatingAuthority": { "status": "ok", "overall": "ACTIVE", "carrierAuthority": "ACTIVE", "brokerAuthority": "NONE_ON_FILE", "authorities": [ "…" ] },
   "riskScore": 4,
   "riskLevel": "LOW",
   "riskFlags": [
@@ -113,7 +118,23 @@ Abridged example from a live run (contact email replaced):
 }
 ```
 
-`status` is `ok`, `not_found` or `error`. Each of `insurance`, `revocations` and `crashes` has its own `status`: `ok`, `unavailable` (the source failed) or `skipped`.
+`status` is `ok`, `not_found` or `error`. Each of `insurance`, `revocations`, `crashes`, `outOfService` and `operatingAuthority` has its own `status`: `ok`, `unavailable` (the source failed) or `skipped`. The out-of-service and authority checks always run; they cannot be switched off.
+
+### Out-of-service orders and operating status
+
+`outOfService` lists FMCSA out-of-service orders (dataset `p2mt-9ige`). An order with no rescind date is **in effect** (`inEffect: true`): the carrier may not operate until FMCSA rescinds it, even though its USDOT number can still read Active. `latestOrderDate` and `latestOrderReason` describe the newest order in effect. Rescinded orders stay in `orders` as history and are not scored.
+
+`operatingAuthority` summarises the carrier's operating authorities (dataset `inys-ebih`): `overall` is `ACTIVE` (any authority active), `PENDING`, `INACTIVE` (all inactive or withdrawn) or `NONE_ON_FILE`. That file covers only part of carriers, so `NONE_ON_FILE` means unknown, not inactive.
+
+`operatingStatus` combines everything into one value you can act on:
+
+| `operatingStatus` | Meaning |
+| --- | --- |
+| `OUT_OF_SERVICE` | A federal out-of-service order is in effect. `statusLabel` reads "Out of Service (federal order)"; `statusCode` and `usdotStatusLabel` keep the census USDOT status. |
+| `USDOT_INACTIVE` | The USDOT registration is not active. |
+| `AUTHORITY_INACTIVE` / `AUTHORITY_PENDING` | USDOT active, but no operating authority is active (all inactive, or only pending). |
+| `ACTIVE_UNVERIFIED` | USDOT active, but the out-of-service check did not answer this time. Do not treat the carrier as cleared. |
+| `ACTIVE` | USDOT active and no out-of-service order in effect. |
 
 ### BIPD liability insurance and cancellations
 
@@ -139,6 +160,9 @@ Points are added up and clamped to 0–100: **LOW** 0–24, **MODERATE** 25–44
 
 | Signal | Points |
 | --- | --- |
+| Federal out-of-service order in effect (`FMCSA_OUT_OF_SERVICE_ORDER`): always **CRITICAL**, score at least 85, removes the stability credits | +85 |
+| Out-of-service orders on file, all rescinded (`OOS_ORDER_RESCINDED`, history only) | 0 |
+| For-hire carrier or broker, every operating authority inactive / only pending; removes the stability credits | +45 |
 | USDOT not active | +45 |
 | Unsatisfactory safety rating | +45 |
 | Registration younger than 90 days / 180 days | +25 / +12 |
@@ -159,13 +183,15 @@ Points are added up and clamped to 0–100: **LOW** 0–24, **MODERATE** 25–44
 | Active, not rated Unsatisfactory, over 3 years registered | −8 |
 | Active, not rated Unsatisfactory, 10+ power units, no driver anomaly | −6 |
 
-A dataset that is unavailable or skipped never changes the score. The registration-data rules and the cancelled-insurance rule match [CarrierShield](https://carriershield.velagridlabs.com); the suspension, crash and other insurance rules are scored differently, so the two scores can differ.
+A dataset that is unavailable or skipped never changes the score. The registration-data rules, the out-of-service and operating-authority rules and the cancelled-insurance rule match [CarrierShield](https://carriershield.velagridlabs.com); the suspension, crash and other insurance rules are scored differently, so the two scores can differ.
 
 ---
 
 ## Read this before relying on the data
 
 - **Insurance:** FMCSA's public insurance file does **not** cover every carrier. "No filing found" (`activeBipd: null`) is **not** proof a carrier is uninsured, so it adds **0 points**. A cancellation notice in effect is a positive finding and is scored. Always check the certificate of insurance.
+- **Out-of-service orders:** an order without a rescind date is treated as in effect. If FMCSA lifted an order but has not yet published the rescind date, the carrier is still shown as out of service until the file updates.
+- **Operating authority:** the public authority file does not cover every carrier. No record (`NONE_ON_FILE`) is not proof that authority is missing and adds **0 points**.
 - **Suspensions:** the public file starts in May 2026 and lists notices, which may since have been resolved.
 - **Crashes:** records do not assign fault. Large fleets have large raw counts.
 - The score is an automated screening aid built from public records. It is not legal advice, a credit rating, insurance verification or a finding of fraud. Verify operating authority and insurance directly before tendering freight.

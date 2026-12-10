@@ -7,6 +7,8 @@ import { VALID_STATE_CODES, sanitizeSearchQuery } from './input.js';
 export const INSURANCE_ROW_LIMIT = 500;
 export const REVOCATION_ROW_LIMIT = 200;
 export const RECENT_CRASH_LIMIT = 10;
+export const OOS_ROW_LIMIT = 100;
+export const AUTHORITY_ROW_LIMIT = 50;
 
 const DIGITS_RE = /^[0-9]{1,9}$/;
 
@@ -77,6 +79,25 @@ export function revocationsByDot(dot) {
         $where: usdotClause('usdot_number', dot),
         $order: 'order1_serve_date DESC, docket_number',
         $limit: REVOCATION_ROW_LIMIT,
+    };
+}
+
+/** Federal out-of-service orders (p2mt-9ige): every order, rescinded or not, newest first. */
+export function outOfServiceByDot(dot) {
+    return {
+        $where: usdotClause('dot_number', dot),
+        $order: 'oos_date DESC',
+        $limit: OOS_ROW_LIMIT,
+    };
+}
+
+/** Operating authority (inys-ebih, Motus Carrier - All With History): one row per authority. */
+export function authorityByDot(dot) {
+    return {
+        $select: 'docket_number,usdot_number,op_auth_type,op_auth_status,min_cov_amount,bipd_file',
+        $where: usdotClause('usdot_number', dot),
+        $order: 'docket_number',
+        $limit: AUTHORITY_ROW_LIMIT,
     };
 }
 

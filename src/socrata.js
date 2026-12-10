@@ -1,5 +1,5 @@
 /**
- * Hardened Socrata client, locked to https://data.transportation.gov and four known datasets.
+ * Hardened Socrata client, locked to https://data.transportation.gov and six known datasets.
  * The app token is only ever placed in a request header: it is never logged or put in errors.
  */
 
@@ -10,6 +10,8 @@ export const DATASETS = Object.freeze({
     insurance: 'c5y8-a4uz',
     revocations: 'wb4f-neki',
     crashes: 'aayw-vxb3',
+    outOfService: 'p2mt-9ige',
+    authority: 'inys-ebih',
 });
 
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);

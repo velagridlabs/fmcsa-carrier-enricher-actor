@@ -57,10 +57,12 @@ test('disabled sections are skipped and never queried', async () => {
     const record = await enrichCarrier(dotItem, match, {
         client, options: { ...options, includeInsurance: false, includeRevocations: false, includeCrashes: false }, asOf: ASOF,
     });
-    assert.equal(client.calls.length, 0);
+    // Out-of-service orders and operating authority are safety checks and cannot be switched off.
+    assert.deepEqual(client.calls.map((c) => c.dataset).sort(), ['authority', 'outOfService']);
     assert.equal(record.status, 'ok');
     assert.deepEqual([record.insurance.status, record.revocations.status, record.crashes.status],
         ['skipped', 'skipped', 'skipped']);
+    assert.equal(record.outOfService.status, 'ok');
 });
 
 test('a partial supplemental failure keeps the record, warns, and does not add risk points', async () => {
@@ -77,7 +79,9 @@ test('a partial supplemental failure keeps the record, warns, and does not add r
 });
 
 test('when every requested supplemental dataset fails the record is an unbillable error', async () => {
-    const client = fakeClient({ insurance: down, revocations: down, crashes: down });
+    const client = fakeClient({
+        insurance: down, revocations: down, crashes: down, outOfService: down, authority: down,
+    });
     const record = await enrichCarrier(dotItem, match, { client, options, asOf: ASOF });
     assert.equal(record.status, 'error');
     assert.equal(record.legalName, 'EXAMPLE CARRIERS INC');

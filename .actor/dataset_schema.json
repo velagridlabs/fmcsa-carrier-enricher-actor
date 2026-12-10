@@ -58,6 +58,33 @@
           "null"
         ]
       },
+      "usdotStatusLabel": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "operatingStatus": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "OUT_OF_SERVICE",
+          "USDOT_INACTIVE",
+          "AUTHORITY_INACTIVE",
+          "AUTHORITY_PENDING",
+          "ACTIVE",
+          "ACTIVE_UNVERIFIED",
+          null
+        ]
+      },
+      "operatingStatusLabel": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "operationType": {
         "type": [
           "string",
@@ -228,6 +255,12 @@
       "crashes": {
         "type": "object"
       },
+      "outOfService": {
+        "type": "object"
+      },
+      "operatingAuthority": {
+        "type": "object"
+      },
       "riskScore": {
         "type": [
           "integer",
@@ -266,26 +299,32 @@
   "views": {
     "overview": {
       "title": "Carrier overview",
-      "description": "Carrier identity, risk score and headline insurance, suspension and crash figures.",
+      "description": "Carrier identity, operating status, risk score and headline out-of-service, authority, insurance, suspension and crash figures.",
       "transformation": {
         "flatten": [
           "insurance",
           "revocations",
-          "crashes"
+          "crashes",
+          "outOfService",
+          "operatingAuthority"
         ],
         "fields": [
           "legalName",
           "dotNumber",
           "docketNumber",
           "status",
+          "operatingStatusLabel",
           "riskScore",
           "riskLevel",
-          "statusLabel",
           "phyCity",
           "phyState",
           "powerUnits",
           "totalDrivers",
           "authorityAgeDays",
+          "outOfService.inEffect",
+          "outOfService.latestOrderDate",
+          "outOfService.latestOrderReason",
+          "operatingAuthority.overall",
           "insurance.activeBipd",
           "insurance.bipdStatus",
           "insurance.maxCoverageUsd",
@@ -317,16 +356,16 @@
             "label": "Result",
             "format": "text"
           },
+          "operatingStatusLabel": {
+            "label": "Operating status",
+            "format": "text"
+          },
           "riskScore": {
             "label": "Risk score",
             "format": "number"
           },
           "riskLevel": {
             "label": "Risk level",
-            "format": "text"
-          },
-          "statusLabel": {
-            "label": "FMCSA status",
             "format": "text"
           },
           "phyCity": {
@@ -348,6 +387,22 @@
           "authorityAgeDays": {
             "label": "Age (days)",
             "format": "number"
+          },
+          "outOfService.inEffect": {
+            "label": "OOS order in effect",
+            "format": "boolean"
+          },
+          "outOfService.latestOrderDate": {
+            "label": "OOS order date",
+            "format": "text"
+          },
+          "outOfService.latestOrderReason": {
+            "label": "OOS reason",
+            "format": "text"
+          },
+          "operatingAuthority.overall": {
+            "label": "Authority",
+            "format": "text"
           },
           "insurance.activeBipd": {
             "label": "BIPD in force",

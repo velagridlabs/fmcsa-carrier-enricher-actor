@@ -14,7 +14,16 @@ const FREE_WEBMAIL_DOMAINS = new Set([
 // Whitespace is collapsed before matching, so no unbounded quantifier is needed.
 const PO_BOX_RE = /(?:^|[ ,/#])(?:P\.? ?O\.? ?BOX|POST OFFICE BOX|POB [0-9]|PMB [0-9])(?:\b|$)/i;
 
-const CREDIT_VOIDING_CODES = new Set(['BIPD_INSURANCE_CANCELLED']);
+// An unrescinded federal out-of-service order forbids operating at all: it forces CRITICAL (score >= 85) and,
+// like cancelled insurance or inactive/pending authority, voids tenure and fleet credits.
+export const OOS_ORDER_CODE = 'FMCSA_OUT_OF_SERVICE_ORDER';
+export const OOS_MIN_SCORE = 85;
+const CREDIT_VOIDING_CODES = new Set([
+    'BIPD_INSURANCE_CANCELLED',
+    OOS_ORDER_CODE,
+    'OPERATING_AUTHORITY_INACTIVE',
+    'OPERATING_AUTHORITY_PENDING',
+]);
 
 export function isPoBox(street) {
     return PO_BOX_RE.test(street.slice(0, 200).split(/\s+/).join(' '));
@@ -182,6 +191,52 @@ function insuranceRules(insurance, census, add) {
     }
 }
 
+function outOfServiceRules(outOfService, add) {
+    if (outOfService?.status !== 'ok') return;
+    const active = outOfService.orders.filter((o) => o.inEffect);
+    if (outOfService.inEffect || active.length) {
+        const latest = active[0];
+        const count = Math.max(active.length, outOfService.activeOrderCount ?? 0, 1);
+        const date = latest?.oosDate ?? outOfService.latestOrderDate ?? 'an unlisted date';
+        const reason = latest?.reason ?? outOfService.latestOrderReason ?? 'reason not listed';
+        add(OOS_ORDER_CODE, 'critical', OOS_MIN_SCORE, 'Federal Out-of-Service Order in Effect',
+            `FMCSA out-of-service order issued ${date} for '${reason}'`
+            + `${count > 1 ? ` (${count} unrescinded orders on file)` : ''} has no rescind date in dataset p2mt-9ige. `
+            + 'The carrier may not operate until FMCSA rescinds it, whatever its USDOT status shows. Do not tender freight.');
+        return;
+    }
+    const rescinded = outOfService.orders.filter((o) => !o.inEffect);
+    if (rescinded.length) {
+        const last = [...rescinded].sort((a, b) => (b.rescindDate ?? '').localeCompare(a.rescindDate ?? ''))[0];
+        const total = Math.max(rescinded.length, outOfService.rescindedOrderCount ?? 0);
+        add('OOS_ORDER_RESCINDED', 'info', 0, 'Past Out-of-Service Order (Rescinded)',
+            `${total} historical FMCSA out-of-service order${total === 1 ? '' : 's'} on file, all rescinded. Latest: `
+            + `issued ${last.oosDate ?? 'unlisted date'} for '${last.reason}', rescinded ${last.rescindDate ?? 'on an unlisted date'}. `
+            + 'Shown as history, not scored.');
+    }
+}
+
+function needsOperatingAuthority(record) {
+    const classdef = upper(record.classdef);
+    return classdef.includes('AUTHORIZED FOR HIRE') || classdef.includes('BROKER');
+}
+
+function authorityRules(authority, record, add) {
+    // No row is not proof of anything: the authority file covers only part of carriers.
+    if (authority?.status !== 'ok' || !authority.authorities.length || !needsOperatingAuthority(record)) return;
+    const listed = authority.authorities.slice(0, 4)
+        .map((a) => `${a.docketNumber ?? 'no docket'} ${a.authorityType}: ${a.status}`).join('; ');
+    if (authority.overall === 'INACTIVE') {
+        add('OPERATING_AUTHORITY_INACTIVE', 'critical', 45, 'No Active Operating Authority',
+            `Every operating authority on file in FMCSA dataset inys-ebih is inactive or withdrawn (${listed}). `
+            + 'A for-hire carrier or broker without active authority may not arrange or haul interstate for-hire freight.');
+    } else if (authority.overall === 'PENDING') {
+        add('OPERATING_AUTHORITY_PENDING', 'high', 45, 'Operating Authority Pending, Not Granted',
+            `FMCSA dataset inys-ebih lists only pending authority (${listed}). `
+            + 'Interstate for-hire operation starts only once authority is granted.');
+    }
+}
+
 function crashRules(crashes, census, add) {
     if (crashes?.status !== 'ok' || !crashes.count) return;
     const { powerUnits } = census;
@@ -196,13 +251,18 @@ function crashRules(crashes, census, add) {
     }
 }
 
-export function evaluateRisk({ record, insurance, revocations, crashes }, { asOf = new Date() } = {}) {
+export function evaluateRisk(
+    { record, insurance, revocations, crashes, outOfService, authority },
+    { asOf = new Date() } = {},
+) {
     const riskFlags = [];
     const add = (flagCode, severity, points, label, detail) => {
         riskFlags.push({ code: flagCode, severity, points, label, detail });
     };
 
     const census = censusRules(record, asOf, add);
+    outOfServiceRules(outOfService, add);
+    authorityRules(authority, record, add);
     revocationRules(revocations, asOf, add);
     insuranceRules(insurance, census, add);
     crashRules(crashes, census, add);
@@ -213,6 +273,8 @@ export function evaluateRisk({ record, insurance, revocations, crashes }, { asOf
         ? riskFlags.filter((f) => f.points >= 0)
         : riskFlags;
     const total = flags.reduce((sum, flag) => sum + flag.points, 0);
-    const riskScore = Math.max(0, Math.min(100, total));
+    let riskScore = Math.max(0, Math.min(100, total));
+    // Defensive floor: nothing may pull an active out-of-service order below CRITICAL.
+    if (flags.some((f) => f.code === OOS_ORDER_CODE)) riskScore = Math.max(riskScore, OOS_MIN_SCORE);
     return { riskScore, riskLevel: scoreToLevel(riskScore), riskFlags: flags };
 }

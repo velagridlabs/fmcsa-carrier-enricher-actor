@@ -3,18 +3,24 @@ import * as queries from './queries.js';
 import {
     canonicalId,
     crashWindowStart,
+    deriveOperatingStatus,
+    emptyAuthority,
     emptyCrashes,
     emptyInsurance,
+    emptyOutOfService,
     emptyRevocations,
     formatDocket,
     normalizeCarrier,
     normalizeCrashes,
+    normalizeAuthority,
     normalizeInsurance,
+    normalizeOutOfService,
     normalizeRevocations,
 } from './normalize.js';
 import { evaluateRisk } from './risk.js';
 
 export const CARRIERSHIELD_BASE = 'https://carriershield.velagridlabs.com/carrier/';
+export const OOS_STATUS_LABEL = 'Out of Service (federal order)';
 
 /** Every output row has the same keys, so the dataset schema always holds. */
 export function baseRecord(item, { status, warnings = [], asOf = new Date() }) {
@@ -28,6 +34,9 @@ export function baseRecord(item, { status, warnings = [], asOf = new Date() }) {
         dbaName: null,
         statusCode: null,
         statusLabel: null,
+        usdotStatusLabel: null,
+        operatingStatus: null,
+        operatingStatusLabel: null,
         operationType: null,
         phyAddress: null,
         phyCity: null,
@@ -43,6 +52,8 @@ export function baseRecord(item, { status, warnings = [], asOf = new Date() }) {
         insurance: emptyInsurance('skipped'),
         revocations: emptyRevocations('skipped'),
         crashes: emptyCrashes('skipped'),
+        outOfService: emptyOutOfService('skipped'),
+        operatingAuthority: emptyAuthority('skipped'),
         riskScore: null,
         riskLevel: null,
         riskFlags: [],
@@ -133,7 +144,9 @@ export async function enrichCarrier(item, match, { client, options, asOf = new D
     };
 
     const since = crashWindowStart(asOf);
-    const [insurance, revocations, crashes] = await Promise.all([
+    // Out-of-service orders and operating authority are always checked: they decide whether the carrier may
+    // operate at all, so they cannot be switched off.
+    const [insurance, revocations, crashes, outOfService, authority] = await Promise.all([
         section(options.includeInsurance, 'Insurance', emptyInsurance, async () => (
             normalizeInsurance(await client.query('insurance', queries.insuranceByDot(dot)), { asOf })
         )),
@@ -147,7 +160,17 @@ export async function enrichCarrier(item, match, { client, options, asOf = new D
             ]);
             return normalizeCrashes(summary, recent);
         }),
+        section(true, 'Out-of-service order', emptyOutOfService, async () => (
+            normalizeOutOfService(await client.query('outOfService', queries.outOfServiceByDot(dot)))
+        )),
+        section(true, 'Operating authority', emptyAuthority, async () => (
+            normalizeAuthority(await client.query('authority', queries.authorityByDot(dot)))
+        )),
     ]);
+    if (outOfService.status !== 'ok') {
+        warnings.push('Federal out-of-service orders could not be checked: do not treat this carrier as cleared to operate.');
+    }
+    const operating = deriveOperatingStatus(carrier, outOfService, authority);
 
     const allFailed = requested > 0 && failed === requested;
     if (allFailed) warnings.push('All requested supplemental datasets failed. This record was not billed.');
@@ -155,11 +178,18 @@ export async function enrichCarrier(item, match, { client, options, asOf = new D
     return {
         ...baseRecord(item, { status: allFailed ? 'error' : 'ok', warnings, asOf }),
         ...carrier,
+        // The census USDOT status is kept in statusCode / usdotStatusLabel; the label never reads "Active" over
+        // an out-of-service order.
+        statusLabel: operating.operatingStatus === 'OUT_OF_SERVICE' ? OOS_STATUS_LABEL : carrier.statusLabel,
+        usdotStatusLabel: carrier.statusLabel,
+        ...operating,
         docketNumber: match.docketNumber ?? carrier.docketNumber,
         insurance,
         revocations,
         crashes,
-        ...evaluateRisk({ record: match.row, insurance, revocations, crashes }, { asOf }),
+        outOfService,
+        operatingAuthority: authority,
+        ...evaluateRisk({ record: match.row, insurance, revocations, crashes, outOfService, authority }, { asOf }),
         carrierShieldUrl: `${CARRIERSHIELD_BASE}${dot}`,
     };
 }

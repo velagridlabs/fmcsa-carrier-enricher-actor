@@ -1,6 +1,6 @@
 /** Normalization of raw FMCSA Socrata rows into the Actor's output shapes. */
 import { stripLeadingZeros } from './input.js';
-import { INSURANCE_ROW_LIMIT, REVOCATION_ROW_LIMIT } from './queries.js';
+import { AUTHORITY_ROW_LIMIT, INSURANCE_ROW_LIMIT, OOS_ROW_LIMIT, REVOCATION_ROW_LIMIT } from './queries.js';
 
 export const STATUS_LABELS = { A: 'Active', I: 'Inactive', O: 'Out of Service', P: 'Pending' };
 const OPERATION_LABELS = { A: 'Interstate', B: 'Intrastate Only (HazMat)', C: 'Intrastate Only (Non-HazMat)' };
@@ -14,6 +14,10 @@ export const CRASH_WINDOW_MONTHS = 24;
 export const INSURANCE_NOTE = 'FMCSA\'s public insurance file lists active and pending filings plus cancellation '
     + 'notices (BMC-35), and does not cover every carrier. No filing here is not proof that a carrier is uninsured: '
     + 'verify the certificate of insurance.';
+export const OOS_NOTE = 'FMCSA out-of-service orders (p2mt-9ige). An order without a rescind date is in effect: '
+    + 'the carrier may not operate until FMCSA rescinds it, whatever its USDOT status says.';
+export const AUTHORITY_NOTE = 'FMCSA operating-authority records (inys-ebih) cover only part of carriers. No record '
+    + 'means unknown, not inactive: verify authority in FMCSA L&I.';
 export const REVOCATION_NOTE = 'FMCSA\'s public suspension file starts in May 2026. A notice may since have been '
     + 'resolved, and no notice here does not describe earlier history.';
 
@@ -340,4 +344,160 @@ export function normalizeCrashes(summaryRows, recentRows) {
             federalRecordable: code(row.federal_recordable) === 'Y',
         })),
     };
+}
+
+const MAX_LISTED_OOS_ORDERS = 25;
+const MAX_LISTED_AUTHORITIES = 20;
+
+export function emptyOutOfService(status) {
+    return {
+        status,
+        inEffect: null,
+        activeOrderCount: null,
+        rescindedOrderCount: null,
+        latestOrderDate: null,
+        latestOrderReason: null,
+        latestRescindDate: null,
+        orders: [],
+        note: null,
+    };
+}
+
+/**
+ * p2mt-9ige has one order per row. An order is in effect while `rescind_date` is empty. The `status` column is
+ * the USDOT number's status (data dictionary Rev03), not the order's, so it never decides whether an order is
+ * active: an ACTIVE USDOT can be under an order, and an INACTIVE one can still have one in effect.
+ */
+export function normalizeOutOfService(rows) {
+    const seen = new Set();
+    const orders = [];
+    for (const row of rows) {
+        const rescindRaw = cleanStr(row.rescind_date);
+        const order = {
+            oosDate: isoDate(row.oos_date),
+            reason: cleanStr(row.oos_reason) ?? 'Reason not listed',
+            rescindDate: isoDate(rescindRaw),
+            // Any rescind value, even one that does not parse, means FMCSA lifted the order.
+            inEffect: rescindRaw === null,
+            usdotStatus: code(row.status),
+        };
+        const identity = JSON.stringify(order);
+        if (seen.has(identity)) continue;
+        seen.add(identity);
+        orders.push(order);
+    }
+    // Orders in effect first, newest first within each group.
+    orders.sort((a, b) => (Number(b.inEffect) - Number(a.inEffect)) || (b.oosDate ?? '').localeCompare(a.oosDate ?? ''));
+    const active = orders.filter((o) => o.inEffect);
+    const rescinded = orders.filter((o) => !o.inEffect);
+    const rescindDates = rescinded.map((o) => o.rescindDate).filter(Boolean).sort();
+
+    return {
+        status: 'ok',
+        inEffect: active.length > 0,
+        activeOrderCount: active.length,
+        rescindedOrderCount: rescinded.length,
+        latestOrderDate: active[0]?.oosDate ?? null,
+        latestOrderReason: active[0]?.reason ?? null,
+        latestRescindDate: rescindDates.at(-1) ?? null,
+        orders: orders.slice(0, MAX_LISTED_OOS_ORDERS),
+        note: OOS_NOTE + (rows.length >= OOS_ROW_LIMIT ? ' Results were truncated.' : ''),
+    };
+}
+
+export function emptyAuthority(status) {
+    return {
+        status,
+        overall: null,
+        carrierAuthority: null,
+        brokerAuthority: null,
+        activeCount: null,
+        pendingCount: null,
+        inactiveCount: null,
+        authorities: [],
+        note: null,
+    };
+}
+
+function authorityCategory(type) {
+    const text = (type ?? '').toLowerCase();
+    if (text.includes('broker')) return 'broker';
+    if (text.includes('freight forwarder')) return 'freight_forwarder';
+    if (text.includes('motor carrier') || text.includes('temporary authority')) return 'carrier';
+    return 'other';
+}
+
+/** ACTIVE if any authority is active, else PENDING if any is pending, else INACTIVE; NONE_ON_FILE without rows. */
+export function rollupAuthority(statuses) {
+    if (!statuses.length) return 'NONE_ON_FILE';
+    const set = new Set(statuses.map((s) => s.toUpperCase()));
+    if (set.has('ACTIVE')) return 'ACTIVE';
+    if (set.has('PENDING')) return 'PENDING';
+    return 'INACTIVE';
+}
+
+const titleCase = (text) => text.charAt(0).toUpperCase() + text.slice(1).toLowerCase();
+
+/**
+ * inys-ebih lists one row per operating authority. Census docket status stays 'A' after authority is revoked, so
+ * this file is the only authority source. Amounts are whole dollars ("750000.000000"), despite the dictionary.
+ */
+export function normalizeAuthority(rows) {
+    const seen = new Set();
+    const authorities = [];
+    for (const row of rows) {
+        const authorityType = cleanStr(row.op_auth_type) ?? 'Operating authority';
+        const entry = {
+            docketNumber: cleanStr(row.docket_number),
+            authorityType,
+            category: authorityCategory(authorityType),
+            status: titleCase(cleanStr(row.op_auth_status) ?? 'Unknown'),
+            bipdRequiredUsd: coverageUsd(row.min_cov_amount, null),
+            bipdOnFileUsd: coverageUsd(row.bipd_file, null),
+        };
+        const identity = `${entry.docketNumber}|${entry.authorityType}|${entry.status}`;
+        if (seen.has(identity)) continue;
+        seen.add(identity);
+        authorities.push(entry);
+    }
+    const rank = { Active: 0, Pending: 1, Inactive: 2, Withdrawn: 3 };
+    authorities.sort((a, b) => ((rank[a.status] ?? 4) - (rank[b.status] ?? 4))
+        || a.category.localeCompare(b.category) || (a.docketNumber ?? '').localeCompare(b.docketNumber ?? ''));
+    const statuses = authorities.map((a) => a.status);
+    const byCategory = (category) => rollupAuthority(authorities.filter((a) => a.category === category).map((a) => a.status));
+
+    return {
+        status: 'ok',
+        overall: rollupAuthority(statuses),
+        carrierAuthority: byCategory('carrier'),
+        brokerAuthority: byCategory('broker'),
+        activeCount: statuses.filter((s) => s === 'Active').length,
+        pendingCount: statuses.filter((s) => s === 'Pending').length,
+        inactiveCount: statuses.filter((s) => s === 'Inactive' || s === 'Withdrawn').length,
+        authorities: authorities.slice(0, MAX_LISTED_AUTHORITIES),
+        note: AUTHORITY_NOTE + (rows.length >= AUTHORITY_ROW_LIMIT ? ' Results were truncated.' : ''),
+    };
+}
+
+/**
+ * One status a broker can act on. Never "Active" while a federal out-of-service order is in effect or every
+ * operating authority is inactive. ACTIVE_UNVERIFIED means the out-of-service check did not answer.
+ */
+export function deriveOperatingStatus({ statusCode, statusLabel }, outOfService, authority) {
+    if (outOfService?.status === 'ok' && outOfService.inEffect) {
+        return { operatingStatus: 'OUT_OF_SERVICE', operatingStatusLabel: 'Out of Service' };
+    }
+    if (statusCode !== 'A') {
+        return { operatingStatus: 'USDOT_INACTIVE', operatingStatusLabel: `USDOT ${statusLabel ?? 'Unknown'}` };
+    }
+    if (authority?.status === 'ok' && authority.overall === 'INACTIVE') {
+        return { operatingStatus: 'AUTHORITY_INACTIVE', operatingStatusLabel: 'Authority Inactive' };
+    }
+    if (authority?.status === 'ok' && authority.overall === 'PENDING') {
+        return { operatingStatus: 'AUTHORITY_PENDING', operatingStatusLabel: 'Authority Pending' };
+    }
+    if (outOfService?.status !== 'ok') {
+        return { operatingStatus: 'ACTIVE_UNVERIFIED', operatingStatusLabel: 'USDOT Active, out-of-service orders not checked' };
+    }
+    return { operatingStatus: 'ACTIVE', operatingStatusLabel: 'Active' };
 }
