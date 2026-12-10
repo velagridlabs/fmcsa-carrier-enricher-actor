@@ -49,7 +49,7 @@
     "includeInsurance": {
       "title": "Include insurance filings",
       "type": "boolean",
-      "description": "Add active and pending insurance filings (BIPD, cargo, bond) from FMCSA's public insurance file.",
+      "description": "Add insurance filings (BIPD, cargo, bond) and BMC-35 cancellation notices from FMCSA's public insurance file.",
       "default": true
     },
     "includeRevocations": {

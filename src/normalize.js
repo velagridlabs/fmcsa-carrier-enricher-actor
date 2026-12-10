@@ -11,8 +11,9 @@ const MAX_LISTED_FILINGS = 50;
 const MAX_LISTED_ORDERS = 25;
 export const CRASH_WINDOW_MONTHS = 24;
 
-export const INSURANCE_NOTE = 'FMCSA\'s public insurance file lists active or pending filings and does not cover every '
-    + 'carrier. No filing here is not proof that a carrier is uninsured: verify the certificate of insurance.';
+export const INSURANCE_NOTE = 'FMCSA\'s public insurance file lists active and pending filings plus cancellation '
+    + 'notices (BMC-35), and does not cover every carrier. No filing here is not proof that a carrier is uninsured: '
+    + 'verify the certificate of insurance.';
 export const REVOCATION_NOTE = 'FMCSA\'s public suspension file starts in May 2026. A notice may since have been '
     + 'resolved, and no notice here does not describe earlier history.';
 
@@ -116,7 +117,10 @@ export function emptyInsurance(status) {
     return {
         status,
         activeBipd: null,
+        bipdStatus: null,
         activeBipdPolicyCount: null,
+        bipdCancellationNoticeCount: null,
+        bipdCancellationDate: null,
         policyCount: null,
         maxCoverageUsd: null,
         insurers: [],
@@ -135,25 +139,66 @@ function coverageUsd(raw, type) {
     return type === 'BIPD' && num < 10_000 ? num * 1000 : num;
 }
 
+/** 'BMC-35', 'BMC35', 'bmc 35' and '35' all key to '35'; '91X' stays '91X'. */
+const formKey = (form) => form?.toUpperCase().replace(/[^0-9A-Z]/g, '').replace(/^BMC/, '') ?? null;
+
+// BMC-35 cancels an insurance policy (BIPD or cargo), BMC-36 a surety bond. On a notice the effective date is the
+// date coverage ENDS, so a notice is never coverage, whatever its ins_type_code.
+const CANCELLATION_FORMS = new Set(['35', '36']);
+
+/** Policy numbers are typed by hand ('URG-02339' vs 'URG02339'); compare alphanumerics only. */
+const policyKey = (policy) => policy?.toUpperCase().replace(/[^0-9A-Z]/g, '') || null;
+
+const dayKey = (date) => date?.toISOString().slice(0, 10) ?? null;
+
+/**
+ * Does cancellation notice `notice` end coverage filing `filing`? Same policy number: yes, unless the filing
+ * starts after the notice takes effect (a reinstatement or new term on the same number). If either side has no
+ * policy number, fall back to timing, as CarrierShield does: a filing that started before the notice and was
+ * not received after it is the one being cancelled. A different policy number is separate coverage.
+ */
+function cancels(notice, filing) {
+    if (notice.type !== filing.type) return false;
+    const [nKey, fKey] = [policyKey(notice.policyNumber), policyKey(filing.policyNumber)];
+    if (nKey && fKey && nKey !== fKey) return false;
+    if (!notice.effectiveDate || !filing.effectiveDate) return true;
+    if (filing.effectiveDate < notice.effectiveDate) {
+        return Boolean(nKey && fKey) || !filing.receivedDate || !notice.receivedDate
+            || filing.receivedDate <= notice.receivedDate;
+    }
+    // Same-day start: cancelled only if this filing was not received after the notice.
+    return filing.effectiveDate === notice.effectiveDate
+        && (!filing.receivedDate || !notice.receivedDate || filing.receivedDate <= notice.receivedDate);
+}
+
+/**
+ * Three-state `activeBipd`:
+ * - true: a BIPD filing (BMC-91/91X, or a policy whose BMC-35 takes effect in the future) is in force today;
+ * - false: BIPD filings exist but none is in force (cancelled by a BMC-35 in effect, or not yet effective);
+ * - null: the public file has no BIPD filing at all for this carrier (unfiled or not covered: unknown).
+ */
 export function normalizeInsurance(rows, { asOf = new Date() } = {}) {
+    const today = dayKey(asOf);
     const seen = new Set();
     const filings = [];
     for (const row of rows) {
+        const formCode = cleanStr(row.ins_form_code);
+        const isNotice = CANCELLATION_FORMS.has(formKey(formCode));
         const typeCode = cleanStr(row.ins_type_code);
-        const type = INSURANCE_TYPES[typeCode] ?? typeCode;
+        // A BMC-35 without a type code is read the way CarrierShield reads every BMC-35: as a BIPD cancellation.
+        const type = INSURANCE_TYPES[typeCode] ?? typeCode ?? (formKey(formCode) === '35' ? 'BIPD' : null);
         const classCode = code(row.ins_class_code);
-        const effective = parseFmcsaDate(row.effective_date);
         const filing = {
-            formCode: cleanStr(row.ins_form_code),
+            formCode,
             type,
             coverageClass: classCode ? (INSURANCE_CLASSES[classCode] ?? classCode) : null,
             coverageUsd: coverageUsd(row.max_cov_amount, type),
-            effectiveDate: effective?.toISOString().slice(0, 10) ?? null,
+            effectiveDate: isoDate(row.effective_date),
             receivedDate: isoDate(row.trans_date),
             insurer: cleanStr(row.insurance_company_name),
             policyNumber: cleanStr(row.policy_no),
             docketNumber: cleanStr(row.docket_number),
-            state: effective && effective > asOf ? 'pending' : 'active',
+            isCancellationNotice: isNotice,
         };
         // The source file repeats identical rows.
         const identity = JSON.stringify({ ...filing, receivedDate: null });
@@ -162,16 +207,69 @@ export function normalizeInsurance(rows, { asOf = new Date() } = {}) {
         filings.push(filing);
     }
 
-    const activeBipd = filings.filter((f) => f.type === 'BIPD' && f.state === 'active');
-    const amounts = activeBipd.map((f) => f.coverageUsd).filter((v) => v !== null);
+    const notices = filings.filter((f) => f.isCancellationNotice);
+    const inEffect = (date) => !date || date <= today;
+    const matched = new Set();
+    for (const filing of filings) {
+        if (filing.isCancellationNotice) {
+            filing.state = inEffect(filing.effectiveDate) ? 'cancellation_effective' : 'cancellation_scheduled';
+            filing.cancellationDate = filing.effectiveDate;
+            continue;
+        }
+        const ending = notices.filter((n) => cancels(n, filing));
+        ending.forEach((n) => matched.add(n));
+        const ended = ending.filter((n) => inEffect(n.effectiveDate));
+        const scheduled = ending.filter((n) => !inEffect(n.effectiveDate)).map((n) => n.effectiveDate).sort();
+        if (ended.length) {
+            filing.state = 'cancelled';
+            filing.cancellationDate = ended.map((n) => n.effectiveDate).filter(Boolean).sort()[0] ?? null;
+        } else if (filing.effectiveDate && filing.effectiveDate > today) {
+            filing.state = 'pending';
+            filing.cancellationDate = scheduled[0] ?? null;
+        } else {
+            filing.state = 'active';
+            filing.cancellationDate = scheduled[0] ?? null;
+        }
+    }
+
+    const bipd = filings.filter((f) => f.type === 'BIPD');
+    const bipdNotices = bipd.filter((f) => f.isCancellationNotice);
+    // A future-dated notice proves its policy is on file and in force until then, even when the source has
+    // already dropped the BMC-91/91X row it cancels.
+    const inForce = [
+        ...bipd.filter((f) => f.state === 'active'),
+        ...bipdNotices.filter((n) => n.state === 'cancellation_scheduled' && !matched.has(n)),
+    ];
+    const amounts = inForce.map((f) => f.coverageUsd).filter((v) => v !== null);
+
+    let bipdStatus;
+    let bipdCancellationDate = null;
+    if (inForce.length) {
+        const pendingDates = inForce.map((f) => f.cancellationDate);
+        // Only when every in-force policy has a cancellation date is the carrier about to lose BIPD cover.
+        bipdStatus = pendingDates.every(Boolean) ? 'cancellation_pending' : 'active';
+        if (bipdStatus === 'cancellation_pending') bipdCancellationDate = pendingDates.sort().at(-1);
+    } else if (bipd.some((f) => f.state === 'cancelled' || f.state === 'cancellation_effective')) {
+        bipdStatus = 'cancelled';
+        bipdCancellationDate = bipd
+            .filter((f) => f.state === 'cancelled' || f.state === 'cancellation_effective')
+            .map((f) => f.cancellationDate).filter(Boolean).sort().at(-1) ?? null;
+    } else if (bipd.length) {
+        bipdStatus = 'not_yet_effective';
+    } else {
+        bipdStatus = 'unfiled';
+    }
 
     return {
         status: 'ok',
-        activeBipd: activeBipd.length > 0,
-        activeBipdPolicyCount: activeBipd.length,
+        activeBipd: bipdStatus === 'unfiled' ? null : inForce.length > 0,
+        bipdStatus,
+        activeBipdPolicyCount: inForce.length,
+        bipdCancellationNoticeCount: bipdNotices.length,
+        bipdCancellationDate,
         policyCount: filings.length,
         maxCoverageUsd: amounts.length ? Math.max(...amounts) : null,
-        insurers: [...new Set(activeBipd.map((f) => f.insurer).filter(Boolean))],
+        insurers: [...new Set(inForce.map((f) => f.insurer).filter(Boolean))],
         filings: filings.slice(0, MAX_LISTED_FILINGS),
         note: INSURANCE_NOTE + (rows.length >= INSURANCE_ROW_LIMIT ? ' Results were truncated.' : ''),
     };

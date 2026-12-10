@@ -79,7 +79,10 @@ Abridged example from a live run (contact email replaced):
   "insurance": {
     "status": "ok",
     "activeBipd": true,
+    "bipdStatus": "active",
     "activeBipdPolicyCount": 3,
+    "bipdCancellationNoticeCount": 0,
+    "bipdCancellationDate": null,
     "policyCount": 4,
     "maxCoverageUsd": 4000000,
     "insurers": ["Ace American Insurance Company", "Self-Insured", "Palisades Insurance Company"],
@@ -91,7 +94,9 @@ Abridged example from a live run (contact email replaced):
         "coverageUsd": 4000000,
         "effectiveDate": "2025-08-01",
         "insurer": "Ace American Insurance Company",
-        "state": "active"
+        "isCancellationNotice": false,
+        "state": "active",
+        "cancellationDate": null
       }
     ]
   },
@@ -109,6 +114,22 @@ Abridged example from a live run (contact email replaced):
 ```
 
 `status` is `ok`, `not_found` or `error`. Each of `insurance`, `revocations` and `crashes` has its own `status`: `ok`, `unavailable` (the source failed) or `skipped`.
+
+### BIPD liability insurance and cancellations
+
+`insurance.activeBipd` has three values, so "unknown" is never reported as "uninsured":
+
+| `activeBipd` | `bipdStatus` | Meaning |
+| --- | --- | --- |
+| `true` | `active` | At least one BIPD filing (BMC-91 / BMC-91X) is in force today with no cancellation date. |
+| `true` | `cancellation_pending` | Every in-force BIPD policy has a BMC-35 cancellation notice dated in the future (`bipdCancellationDate`). Coverage holds until then. |
+| `false` | `cancelled` | A BMC-35 cancellation notice is in effect and no replacement BIPD filing is in force. |
+| `false` | `not_yet_effective` | The only BIPD filings on record start in the future. |
+| `null` | `unfiled` | The public insurance file has no BIPD filing for this carrier. Unknown, not uninsured: the file is partial. |
+
+When the insurance section is `unavailable` or `skipped`, `activeBipd` and `bipdStatus` are `null`.
+
+A BMC-35 is a notice of cancellation: its effective date is the date coverage **ends**, so it is never counted as coverage. `maxCoverageUsd`, `insurers` and `activeBipdPolicyCount` describe in-force BIPD policies only. Each filing carries `isCancellationNotice`, a `state` (`active`, `pending`, `cancelled`, `cancellation_effective` or `cancellation_scheduled`) and, for a cancelled or soon-cancelled policy, its `cancellationDate`. A notice cancels the policy with the same policy number; a separate policy, or a new filing on the same number that starts after the cancellation, keeps the carrier covered. `bipdCancellationNoticeCount` counts BIPD cancellation notices on file, including ones that have since been replaced.
 
 ---
 
@@ -129,19 +150,22 @@ Points are added up and clamped to 0–100: **LOW** 0–24, **MODERATE** 25–44
 | Involuntary suspension notice in the last 12 months | +20 |
 | Involuntary notices on 3 or more dates | +10 more |
 | Voluntary suspension in the last 12 months | +5 |
+| BIPD insurance cancelled (BMC-35 in effect, no replacement filing in force); also removes the two stability credits below | +25 |
+| BIPD cancellation scheduled on every in-force policy | +10 |
 | Active BIPD filing below $300,000 | +10 |
+| No BIPD filing in the public file (`activeBipd: null`) | 0 |
 | 3+ crashes and more than 0.5 per power unit (24 months) | +10 |
 | Fatal crash, fleet under 100 units | +5 |
 | Active, not rated Unsatisfactory, over 3 years registered | −8 |
 | Active, not rated Unsatisfactory, 10+ power units, no driver anomaly | −6 |
 
-A dataset that is unavailable or skipped never changes the score. The registration-data rules match [CarrierShield](https://carriershield.velagridlabs.com); this Actor adds the suspension, insurance and crash rules, so its score can be higher than the website's.
+A dataset that is unavailable or skipped never changes the score. The registration-data rules and the cancelled-insurance rule match [CarrierShield](https://carriershield.velagridlabs.com); the suspension, crash and other insurance rules are scored differently, so the two scores can differ.
 
 ---
 
 ## Read this before relying on the data
 
-- **Insurance:** FMCSA's public insurance file does **not** cover every carrier. "No filing found" is **not** proof a carrier is uninsured, so it adds **0 points**. Always check the certificate of insurance.
+- **Insurance:** FMCSA's public insurance file does **not** cover every carrier. "No filing found" (`activeBipd: null`) is **not** proof a carrier is uninsured, so it adds **0 points**. A cancellation notice in effect is a positive finding and is scored. Always check the certificate of insurance.
 - **Suspensions:** the public file starts in May 2026 and lists notices, which may since have been resolved.
 - **Crashes:** records do not assign fault. Large fleets have large raw counts.
 - The score is an automated screening aid built from public records. It is not legal advice, a credit rating, insurance verification or a finding of fraud. Verify operating authority and insurance directly before tendering freight.

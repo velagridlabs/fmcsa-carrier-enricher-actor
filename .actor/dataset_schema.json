@@ -131,7 +131,96 @@
         ]
       },
       "insurance": {
-        "type": "object"
+        "type": "object",
+        "description": "BIPD liability, cargo and bond filings from FMCSA's public insurance file, with BMC-35 cancellation notices read as cancellations.",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "unavailable",
+              "skipped"
+            ]
+          },
+          "activeBipd": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "true: a BIPD filing is in force today. false: BIPD filings exist but none is in force (cancelled by a BMC-35 in effect, or not yet effective). null: no BIPD filing in the public file (unknown, not uninsured), or the section was unavailable/skipped."
+          },
+          "bipdStatus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "active",
+              "cancellation_pending",
+              "cancelled",
+              "not_yet_effective",
+              "unfiled",
+              null
+            ],
+            "description": "Detailed BIPD state behind activeBipd. cancellation_pending: every in-force policy has a future-dated BMC-35 notice."
+          },
+          "activeBipdPolicyCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "BIPD policies in force today. Cancelled policies and cancellation notices are not counted."
+          },
+          "bipdCancellationNoticeCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "BIPD cancellation notices (BMC-35) on file, including replaced ones."
+          },
+          "bipdCancellationDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For cancelled: when the latest cancellation took effect. For cancellation_pending: when the last in-force policy ends. Otherwise null."
+          },
+          "policyCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Distinct filings returned, all types, including cancellation notices."
+          },
+          "maxCoverageUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Highest limit among in-force BIPD policies. Never taken from cancelled coverage."
+          },
+          "insurers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Insurers of in-force BIPD policies."
+          },
+          "filings": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Up to 50 filings. Each has formCode, type, isCancellationNotice, state (active, pending, cancelled, cancellation_effective, cancellation_scheduled) and cancellationDate."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Coverage caveat for the public insurance file."
+          }
+        }
       },
       "revocations": {
         "type": "object"
@@ -197,6 +286,8 @@
           "powerUnits",
           "totalDrivers",
           "authorityAgeDays",
+          "insurance.activeBipd",
+          "insurance.bipdStatus",
           "insurance.maxCoverageUsd",
           "revocations.count",
           "crashes.count",
@@ -257,6 +348,14 @@
           "authorityAgeDays": {
             "label": "Age (days)",
             "format": "number"
+          },
+          "insurance.activeBipd": {
+            "label": "BIPD in force",
+            "format": "boolean"
+          },
+          "insurance.bipdStatus": {
+            "label": "BIPD status",
+            "format": "text"
           },
           "insurance.maxCoverageUsd": {
             "label": "Max BIPD (USD)",

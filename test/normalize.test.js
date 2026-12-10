@@ -61,6 +61,7 @@ test('insurance: duplicates removed, pending excluded from active coverage', () 
     assert.equal(result.status, 'ok');
     assert.equal(result.policyCount, 3);
     assert.equal(result.activeBipd, true);
+    assert.equal(result.bipdStatus, 'active');
     assert.equal(result.activeBipdPolicyCount, 1);
     assert.equal(result.maxCoverageUsd, 1_000_000);
     assert.deepEqual(result.insurers, ['Example Insurance Co']);
@@ -76,9 +77,11 @@ test('insurance: BIPD amounts reported in thousands are scaled; zero is unknown'
     assert.equal(zero.maxCoverageUsd, null);
 });
 
-test('insurance: empty result says nothing was found and carries the coverage caveat', () => {
+test('insurance: empty result is unknown (null), not "no insurance", and carries the coverage caveat', () => {
     const result = normalizeInsurance([], { asOf: ASOF });
-    assert.equal(result.activeBipd, false);
+    assert.equal(result.activeBipd, null);
+    assert.equal(result.bipdStatus, 'unfiled');
+    assert.equal(result.bipdCancellationNoticeCount, 0);
     assert.equal(result.maxCoverageUsd, null);
     assert.match(result.note, /not proof/);
 });

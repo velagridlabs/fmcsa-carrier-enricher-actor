@@ -7,7 +7,7 @@
     "overview": {
       "type": "string",
       "title": "Enriched Carriers",
-      "description": "Default dataset items containing one normalized record per carrier (census profile, BIPD insurance, authority revocations, 24-month crashes, and explainable 0-100 risk score).",
+      "description": "Default dataset items containing one normalized record per carrier (census profile, BIPD insurance with activeBipd true/false/null and BMC-35 cancellations read as cancelled coverage, authority revocations, 24-month crashes, and explainable 0-100 risk score).",
       "template": "{{links.apiDefaultDatasetUrl}}/items?view=overview"
     },
     "summary": {

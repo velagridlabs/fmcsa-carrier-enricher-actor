@@ -14,6 +14,8 @@ const FREE_WEBMAIL_DOMAINS = new Set([
 // Whitespace is collapsed before matching, so no unbounded quantifier is needed.
 const PO_BOX_RE = /(?:^|[ ,/#])(?:P\.? ?O\.? ?BOX|POST OFFICE BOX|POB [0-9]|PMB [0-9])(?:\b|$)/i;
 
+const CREDIT_VOIDING_CODES = new Set(['BIPD_INSURANCE_CANCELLED']);
+
 export function isPoBox(street) {
     return PO_BOX_RE.test(street.slice(0, 200).split(/\s+/).join(' '));
 }
@@ -151,6 +153,18 @@ function revocationRules(revocations, asOf, add) {
 
 function insuranceRules(insurance, census, add) {
     if (insurance?.status !== 'ok') return;
+    const { bipdStatus, bipdCancellationDate: date } = insurance;
+    if (bipdStatus === 'cancelled') {
+        // CarrierShield's BIPD_INSURANCE_CANCELLED rule: +25, and it voids the stability credits (see evaluateRisk).
+        add('BIPD_INSURANCE_CANCELLED', 'high', 25, 'BIPD Liability Insurance Cancelled',
+            `A BMC-35 cancellation notice${date ? ` took effect ${date} and` : ''} left no BIPD filing in force in `
+            + 'the public insurance file. Confirm a current certificate of insurance before tendering.');
+    } else if (bipdStatus === 'cancellation_pending') {
+        add('BIPD_CANCELLATION_PENDING', 'moderate', 10, 'BIPD Insurance Cancellation Pending',
+            `The insurer filed a BMC-35 cancellation notice effective ${date}, and no BIPD filing without a `
+            + 'cancellation date is on record.');
+    }
+
     if (insurance.activeBipd) {
         const max = insurance.maxCoverageUsd;
         // $300k is the lowest federal BIPD minimum for any for-hire property carrier.
@@ -158,9 +172,12 @@ function insuranceRules(insurance, census, add) {
             add('BIPD_BELOW_FEDERAL_MINIMUM', 'high', 10, 'BIPD Coverage Below $300,000',
                 `Highest active BIPD filing on record is $${max}.`);
         }
-    } else if (census.isActive && census.hasActiveDocket) {
+    } else if (bipdStatus === 'not_yet_effective') {
+        add('BIPD_FILING_NOT_YET_EFFECTIVE', 'info', 0, 'BIPD Filing Not Yet Effective',
+            'The only BIPD filings on record start in the future. No points are assigned.');
+    } else if (insurance.activeBipd === null && census.isActive && census.hasActiveDocket) {
         // Zero points on purpose: the public file covers only part of the carriers that must file.
-        add('NO_BIPD_FILING_IN_PUBLIC_DATA', 'info', 0, 'No Active BIPD Filing in Public Dataset',
+        add('NO_BIPD_FILING_IN_PUBLIC_DATA', 'info', 0, 'No BIPD Filing in Public Dataset',
             'This public file is incomplete, so verify insurance directly. No points are assigned.');
     }
 }
@@ -190,7 +207,12 @@ export function evaluateRisk({ record, insurance, revocations, crashes }, { asOf
     insuranceRules(insurance, census, add);
     crashRules(crashes, census, add);
 
-    const total = riskFlags.reduce((sum, flag) => sum + flag.points, 0);
+    // Like an inactive status, cancelled insurance means the carrier is not cleared to haul for hire right now,
+    // so tenure and fleet credits must not pull the score back down (CarrierShield does the same).
+    const flags = riskFlags.some((f) => CREDIT_VOIDING_CODES.has(f.code))
+        ? riskFlags.filter((f) => f.points >= 0)
+        : riskFlags;
+    const total = flags.reduce((sum, flag) => sum + flag.points, 0);
     const riskScore = Math.max(0, Math.min(100, total));
-    return { riskScore, riskLevel: scoreToLevel(riskScore), riskFlags };
+    return { riskScore, riskLevel: scoreToLevel(riskScore), riskFlags: flags };
 }
