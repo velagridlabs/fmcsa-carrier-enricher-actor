@@ -1,21 +1,29 @@
 {
   "title": "FMCSA Carrier, Insurance & Risk Bulk Enricher Input",
-  "description": "Provide at least one USDOT number, MC/MX/FF docket number or company name. Only successfully enriched carriers are billed.",
+  "description": "Provide at least one USDOT number, MC/MX/FF docket number, pasted list or company name. Only successfully enriched carriers are billed.",
   "type": "object",
   "schemaVersion": 1,
   "properties": {
     "dotNumbers": {
       "title": "USDOT numbers",
       "type": "array",
-      "description": "USDOT numbers, 1 to 9 digits each (e.g. 264184). Leading zeros and duplicates are removed.",
+      "description": "USDOT numbers in any common form: 264184, USDOT#264184, USDOT 264184, DOT: 264184, US DOT 264184, 000264184, 264184.0 or 1,451,130. A pasted CSV row such as \"264184\",\"ACME LLC\" or USDOT#264184, MC-133655 counts as one carrier. Leading zeros and duplicates are removed.",
       "editor": "stringList",
-      "prefill": ["264184"]
+      "prefill": [
+        "264184"
+      ]
     },
     "mcNumbers": {
       "title": "MC / MX / FF docket numbers",
       "type": "array",
-      "description": "Docket numbers such as MC-133655, MC133655, MX-1234 or FF-1234. Bare digits are treated as MC numbers.",
+      "description": "Docket numbers such as MC-133655, MC133655, MC#133655, MC 133655, MC - 133655, MX-1234 or FF-1234. Bare digits are treated as MC numbers.",
       "editor": "stringList"
+    },
+    "usdotsText": {
+      "title": "Paste a list or spreadsheet",
+      "type": "string",
+      "description": "Optional. Paste USDOT and MC numbers one per line, or a CSV/TSV table copied from a spreadsheet. With a header row naming a USDOT/DOT and/or MC/docket column, only those columns are read; otherwise each row gives one carrier (labelled USDOT first, then MC, then the first bare number). Lines without a valid number become free error rows.",
+      "editor": "textarea"
     },
     "searchQueries": {
       "title": "Company name searches",

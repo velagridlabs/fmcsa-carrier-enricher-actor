@@ -20,7 +20,7 @@ Each carrier comes back as one audit-ready structured record: FMCSA census profi
 
 ## Input
 
-Provide at least one of `dotNumbers`, `mcNumbers` or `searchQueries`.
+Provide at least one of `dotNumbers`, `mcNumbers`, `usdotsText` or `searchQueries`.
 
 ```json
 {
@@ -34,8 +34,9 @@ Provide at least one of `dotNumbers`, `mcNumbers` or `searchQueries`.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `dotNumbers` | string[] | | USDOT numbers (1–9 digits). Leading zeros and duplicates are removed. |
-| `mcNumbers` | string[] | | `MC-123456`, `MC123456`, `MX-…`, `FF-…`; bare digits mean MC. |
+| `dotNumbers` | string[] | | USDOT numbers (1–9 digits) in any common form: `264184`, `USDOT#264184`, `USDOT 264184`, `DOT: 264184`, `US DOT 264184`, `000264184`, `264184.0`, `1,451,130`. A pasted CSV row (`"264184","ACME LLC"`, `ACME LLC,264184`, `USDOT#264184, MC-133655`) is one carrier; an entry listing several numbers (`264184, 239039`) is split. An entry labelled `MC-…` is looked up as a docket. Leading zeros and duplicates are removed. |
+| `mcNumbers` | string[] | | `MC-123456`, `MC123456`, `MC#123456`, `MC 123456`, `MC - 123456`, `MX-…`, `FF-…`; bare digits mean MC. |
+| `usdotsText` | string | | Pasted lines or a CSV/TSV table. A header naming a USDOT/DOT and/or MC/docket column limits reading to those columns (bare digits under MC mean MC); without one, each row gives one carrier. Lines with no valid number become free `error` rows. |
 | `searchQueries` | string[] | | Legal or DBA name **prefix**, 2–80 characters. Active carriers first. |
 | `stateFilter` | string | | 2-letter US/CA/MX code. Applies to name searches only. |
 | `maxResultsPerQuery` | integer 1–50 | `10` | Carriers per name search. |
@@ -132,7 +133,7 @@ Abridged example from a live run (contact email replaced):
 | --- | --- |
 | `OUT_OF_SERVICE` | A federal out-of-service order is in effect. `statusLabel` reads "Out of Service (federal order)"; `statusCode` and `usdotStatusLabel` keep the census USDOT status. |
 | `USDOT_INACTIVE` | The USDOT registration is not active. |
-| `AUTHORITY_INACTIVE` / `AUTHORITY_PENDING` | USDOT active, but no operating authority is active (all inactive, or only pending). For `AUTHORITY_INACTIVE`, `statusLabel` reads "Authority Inactive"; `usdotStatusLabel` keeps the census USDOT status. |
+| `AUTHORITY_INACTIVE` / `AUTHORITY_PENDING` | USDOT active, but no operating authority is active (all inactive, or only pending). `statusLabel` reads "Authority Inactive" or "Authority Pending" (priority: Out of Service > Authority Inactive > Authority Pending > Active); `usdotStatusLabel` keeps the census USDOT status. |
 | `ACTIVE_UNVERIFIED` | USDOT active, but the out-of-service check did not answer this time. Do not treat the carrier as cleared. |
 | `ACTIVE` | USDOT active and no out-of-service order in effect. |
 
@@ -240,7 +241,7 @@ Example prompt: *"Check MC-138328 and USDOT 264184. Which has the higher double-
 ## Security and reliability
 
 - Requests go only to `data.transportation.gov` over HTTPS, with redirects refused, timeouts, a response size cap and jittered retries on 429/5xx.
-- Identifiers are digits-only and search text is whitelisted and escaped before it reaches a query.
+- Messy identifiers are normalized by one anchored, length-capped grammar (shared with CarrierShield); only 1–9 digit USDOT / 1–8 digit docket values ever reach a query, and search text is whitelisted and escaped.
 - The optional app token is stored as a secret input and never logged.
 
 Built and maintained by **VelaGrid Labs**. Not affiliated with or endorsed by the FMCSA or the U.S. Department of Transportation.

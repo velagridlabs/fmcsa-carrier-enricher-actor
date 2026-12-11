@@ -3,10 +3,13 @@
  * All regexes are anchored or linear (no nested quantifiers) and length-capped before use.
  */
 
+import { identifierLabel, parseBatchText, parseIdentifier, parseRow } from './identifiers.js';
+
 export const MAX_LIST_ENTRIES = 10_000;
+export const MAX_TEXT_CHARS = 1_000_000;
 
 const DOT_RE = /^[0-9]{1,9}$/;
-const DOCKET_RE = /^(?:(MC|MX|FF)[ -]?)?([0-9]{1,8})$/;
+const DOCKET_DIGITS_RE = /^[0-9]{1,8}$/;
 const SEARCH_WHITELIST_RE = /^[A-Za-z0-9 &.,\-/']+$/;
 // Comment/statement tokens only. SQL keywords are allowed: real carriers are named "Union ..." /
 // "Select ...", and the quoted, escaped literal already neutralizes them.
@@ -43,28 +46,52 @@ export function stripLeadingZeros(digits) {
     return digits.slice(i);
 }
 
-/** @returns {string | null} canonical (unpadded) USDOT number */
+/**
+ * One USDOT number in any pasted form ("264184", "USDOT#264184", "DOT 264184", "000264184",
+ * "264184.0", "1,451,130") -> canonical unpadded digits, re-checked against DOT_RE.
+ * @returns {string | null}
+ */
 export function validateDot(raw) {
     const text = asText(raw);
-    if (text === null || text.length > 32) return null;
-    const cleaned = text.trim();
-    if (!DOT_RE.test(cleaned)) return null;
-    return stripLeadingZeros(cleaned) || null;
+    if (text === null || text.length > 128) return null;
+    const ident = parseIdentifier(text, { bare: 'dot' });
+    if (!ident || ident.kind !== 'dot' || !DOT_RE.test(ident.number)) return null;
+    return ident.number;
+}
+
+function docketValue(ident) {
+    if (!ident || ident.kind !== 'docket' || !DOCKET_DIGITS_RE.test(ident.number)) return null;
+    return { prefix: ident.prefix, number: ident.number, label: identifierLabel(ident) };
 }
 
 /**
- * Accepts "MC-123456", "MC 123456", "MC123456", "MX-1", "FF123" or bare digits (treated as MC).
+ * Accepts "MC-123456", "MC 123456", "MC123456", "MC#123456", "MC - 123456", "MX-1", "FF123" or bare
+ * digits (treated as MC).
  * @returns {{ prefix: 'MC'|'MX'|'FF', number: string, label: string } | null}
  */
 export function parseDocket(raw) {
     const text = asText(raw);
-    if (text === null || text.length > 32) return null;
-    const match = DOCKET_RE.exec(text.trim().toUpperCase());
-    if (!match) return null;
-    const prefix = match[1] ?? 'MC';
-    const number = stripLeadingZeros(match[2]);
-    if (!number) return null;
-    return { prefix, number, label: `${prefix}-${number}` };
+    if (text === null || text.length > 128) return null;
+    return docketValue(parseIdentifier(text, { bare: 'docket' }));
+}
+
+/** Lookup value for an identifier: a USDOT string or a docket object. */
+function lookupOf(ident) {
+    if (ident.kind === 'dot') return DOT_RE.test(ident.number) ? { lookup: 'dot', value: ident.number } : null;
+    const value = docketValue(ident);
+    return value ? { lookup: 'mc', value } : null;
+}
+
+/**
+ * Identifiers in one dotNumbers / mcNumbers entry. The entry may be a single messy identifier or a
+ * whole pasted CSV line. `bare` is what unlabelled digits mean in that list.
+ * @returns {{ ids: object[], record: boolean }}
+ */
+export function entryIdentifiers(type, raw) {
+    const text = asText(raw);
+    if (text === null) return { ids: [], record: false };
+    const { ids, record } = parseRow(text, { bare: type === 'mc' ? 'docket' : 'dot' });
+    return { ids, record: record || ids.length === 1 };
 }
 
 /** @returns {string | null} normalized company-name query, or null when it is not safe to send */
@@ -101,10 +128,15 @@ export function clampInt(value, min, max, fallback) {
 }
 
 /** Echo of a user value that is safe to store and log. */
-function displayValue(raw) {
+export function displayValue(raw) {
     const text = typeof raw === 'string' ? raw : (JSON.stringify(raw) ?? String(raw));
+    // Tabs are kept: they separate the cells of a pasted spreadsheet row.
     // eslint-disable-next-line no-control-regex
-    return text.slice(0, 100).replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+    return text.slice(0, 100).replace(/[\u0000-\u0008\u000a-\u001f\u007f]/g, ' ').trim();
+}
+
+function identifierKey(ident) {
+    return ident.kind === 'dot' ? `dot:${ident.number}` : `mc:${identifierLabel(ident)}`;
 }
 
 /**
@@ -112,12 +144,10 @@ function displayValue(raw) {
  * after a restart, so it must give the same key for the raw input and for the stored `inputValue`.
  */
 export function inputKey(type, value, stateFilter = null) {
-    if (type === 'dot') {
-        const dot = validateDot(value);
-        if (dot) return `dot:${dot}`;
-    } else if (type === 'mc') {
-        const docket = parseDocket(value);
-        if (docket) return `mc:${docket.label}`;
+    if (type === 'dot' || type === 'mc') {
+        // Derived from the stored form, so the raw input and its inputValue always agree.
+        const { ids, record } = entryIdentifiers(type, displayValue(value));
+        if (record && ids.length === 1 && lookupOf(ids[0])) return identifierKey(ids[0]);
     } else {
         const query = sanitizeSearchQuery(value);
         if (query) return `search:${query.toUpperCase()}|${stateFilter ?? ''}`;
@@ -125,26 +155,58 @@ export function inputKey(type, value, stateFilter = null) {
     return `invalid:${type}:${displayValue(value)}`;
 }
 
+const DOT_ERROR = 'Invalid USDOT number: expected 1 to 9 digits greater than zero (USDOT#, DOT and MC- labels, '
+    + 'leading zeros and pasted CSV rows are fine).';
+const MC_ERROR = 'Invalid docket number: expected MC, MX or FF followed by up to 8 digits.';
+const SEARCH_ERROR = 'Invalid search query: use 2 to 80 letters, digits, spaces or & . , - / (apostrophes only inside words).';
+
 const LIST_FIELDS = [
-    {
-        field: 'dotNumbers',
-        type: 'dot',
-        parse: validateDot,
-        error: 'Invalid USDOT number: expected 1 to 9 digits greater than zero.',
-    },
-    {
-        field: 'mcNumbers',
-        type: 'mc',
-        parse: parseDocket,
-        error: 'Invalid docket number: expected MC, MX or FF followed by up to 8 digits.',
-    },
-    {
-        field: 'searchQueries',
-        type: 'search',
-        parse: sanitizeSearchQuery,
-        error: 'Invalid search query: use 2 to 80 letters, digits, spaces or & . , - / (apostrophes only inside words).',
-    },
+    { field: 'dotNumbers', type: 'dot', error: DOT_ERROR },
+    { field: 'mcNumbers', type: 'mc', error: MC_ERROR },
+    { field: 'searchQueries', type: 'search', error: SEARCH_ERROR },
 ];
+
+/** Canonical inputValue for one identifier of a multi-identifier entry (re-parses to the same key). */
+function canonicalValue(type, ident) {
+    if (ident.kind === 'docket') return identifierLabel(ident);
+    return type === 'mc' ? `USDOT ${ident.number}` : ident.number;
+}
+
+/**
+ * Work items for one dotNumbers / mcNumbers entry. A single identifier (or a CSV row describing
+ * one carrier) keeps the raw text as inputValue; an entry listing several ("264184, MC-133655")
+ * becomes one item per identifier with a canonical inputValue. `type` stays the input list, and
+ * `lookup` says how to query: 'dot' (census by USDOT) or 'mc' (census by docket).
+ */
+function identifierItems(type, raw, error) {
+    const { ids, record } = entryIdentifiers(type, raw);
+    if (record && ids.length === 1) {
+        const found = lookupOf(ids[0]);
+        const key = inputKey(type, raw);
+        if (found && !key.startsWith('invalid:')) {
+            return [{ type, key, inputValue: displayValue(raw), lookup: found.lookup, value: found.value, error: null }];
+        }
+    }
+    const items = ids.map((ident) => ({ ident, found: lookupOf(ident) })).filter((x) => x.found).map(({ ident, found }) => {
+        const inputValue = canonicalValue(type, ident);
+        return { type, key: inputKey(type, inputValue), inputValue, lookup: found.lookup, value: found.value, error: null };
+    });
+    if (items.length) return items;
+    return [{ type, key: inputKey(type, raw), inputValue: displayValue(raw), lookup: type, value: null, error }];
+}
+
+/** Work items for the free-text paste field (lines or a CSV/TSV table, header optional). */
+function textItems(text) {
+    const parsed = parseBatchText(text, { maxLines: MAX_LIST_ENTRIES });
+    return parsed.entries.map(({ ident, line }) => {
+        const found = ident ? lookupOf(ident) : null;
+        if (!found) {
+            return { type: 'dot', key: inputKey('dot', line), inputValue: displayValue(line), lookup: 'dot', value: null, error: DOT_ERROR };
+        }
+        const inputValue = canonicalValue('dot', ident);
+        return { type: 'dot', key: inputKey('dot', inputValue), inputValue, lookup: found.lookup, value: found.value, error: null };
+    });
+}
 
 /** Turn raw Actor input into validated work items and options. Throws InputError. */
 export function parseInput(rawInput) {
@@ -155,7 +217,16 @@ export function parseInput(rawInput) {
     const seen = new Set();
     let duplicates = 0;
 
-    for (const { field, type, parse, error } of LIST_FIELDS) {
+    const add = (item) => {
+        if (seen.has(item.key)) {
+            duplicates += 1;
+            return;
+        }
+        seen.add(item.key);
+        items.push(item);
+    };
+
+    for (const { field, type, error } of LIST_FIELDS) {
         const list = input[field];
         if (list === undefined || list === null) continue;
         if (!Array.isArray(list)) throw new InputError(`"${field}" must be an array.`);
@@ -164,19 +235,32 @@ export function parseInput(rawInput) {
         }
         for (const raw of list) {
             if (raw === null || raw === undefined || (typeof raw === 'string' && !raw.trim())) continue;
-            const key = inputKey(type, raw, stateFilter);
-            if (seen.has(key)) {
-                duplicates += 1;
+            if (type === 'search') {
+                const value = sanitizeSearchQuery(raw);
+                add({
+                    type, key: inputKey(type, raw, stateFilter), inputValue: displayValue(raw), lookup: type, value,
+                    error: value === null ? error : null,
+                });
                 continue;
             }
-            seen.add(key);
-            const value = parse(raw);
-            items.push({ type, key, inputValue: displayValue(raw), value, error: value === null ? error : null });
+            for (const item of identifierItems(type, raw, error)) add(item);
         }
     }
 
+    if (input.usdotsText !== undefined && input.usdotsText !== null) {
+        if (typeof input.usdotsText !== 'string') throw new InputError('"usdotsText" must be a string.');
+        if (input.usdotsText.length > MAX_TEXT_CHARS) {
+            throw new InputError(`"usdotsText" accepts at most ${MAX_TEXT_CHARS} characters per run.`);
+        }
+        const pasted = textItems(input.usdotsText);
+        if (pasted.length > MAX_LIST_ENTRIES) {
+            throw new InputError(`"usdotsText" accepts at most ${MAX_LIST_ENTRIES} lines per run.`);
+        }
+        for (const item of pasted) add(item);
+    }
+
     if (items.length === 0) {
-        throw new InputError('Provide at least one value in "dotNumbers", "mcNumbers" or "searchQueries".');
+        throw new InputError('Provide at least one value in "dotNumbers", "mcNumbers", "usdotsText" or "searchQueries".');
     }
 
     return {

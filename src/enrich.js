@@ -22,6 +22,7 @@ import { evaluateRisk } from './risk.js';
 export const CARRIERSHIELD_BASE = 'https://carriershield.velagridlabs.com/carrier/';
 export const OOS_STATUS_LABEL = 'Out of Service (federal order)';
 export const AUTHORITY_INACTIVE_STATUS_LABEL = 'Authority Inactive';
+export const AUTHORITY_PENDING_STATUS_LABEL = 'Authority Pending';
 
 /**
  * The headline status label. The census USDOT label ("Active") is kept in usdotStatusLabel; the headline never
@@ -31,6 +32,7 @@ export const AUTHORITY_INACTIVE_STATUS_LABEL = 'Authority Inactive';
 export function headlineStatusLabel(operatingStatus, censusLabel) {
     if (operatingStatus === 'OUT_OF_SERVICE') return OOS_STATUS_LABEL;
     if (operatingStatus === 'AUTHORITY_INACTIVE') return AUTHORITY_INACTIVE_STATUS_LABEL;
+    if (operatingStatus === 'AUTHORITY_PENDING') return AUTHORITY_PENDING_STATUS_LABEL;
     return censusLabel;
 }
 
@@ -105,12 +107,14 @@ export function pickDocketMatch(rows, docket) {
  *          empty when nothing matches. Upstream failures throw.
  */
 export async function resolveInput(item, { client, options }) {
-    if (item.type === 'dot') {
+    // `lookup` is how to query; `type` is the input list the value came from.
+    const lookup = item.lookup ?? item.type;
+    if (lookup === 'dot') {
         const rows = await client.query('census', queries.censusByDot(item.value));
         return rows.slice(0, 1).map((row) => ({ row, docketNumber: null, warnings: [] }));
     }
 
-    if (item.type === 'mc') {
+    if (lookup === 'mc') {
         const rows = await client.query('census', queries.censusByDocket(item.value));
         const match = pickDocketMatch(rows, item.value);
         if (!match) return [];

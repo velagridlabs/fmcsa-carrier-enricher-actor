@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
-    AUTHORITY_INACTIVE_STATUS_LABEL, enrichCarrier, headlineStatusLabel, OOS_STATUS_LABEL,
+    AUTHORITY_INACTIVE_STATUS_LABEL, AUTHORITY_PENDING_STATUS_LABEL, enrichCarrier, headlineStatusLabel, OOS_STATUS_LABEL,
 } from '../src/enrich.js';
 import { parseInput } from '../src/input.js';
 import {
@@ -292,6 +292,34 @@ test('authority-inactive carrier: statusLabel reads "Authority Inactive" (as Car
     assertMatchesSchema(record);
 });
 
+test('authority-pending carrier: statusLabel reads "Authority Pending", never "Active" (T-041)', async () => {
+    const record = await enrichCarrier(item, match, {
+        client: fakeClient({ ...handlers, outOfService: [], authority: [authRow('Pending'), authRow('Inactive', { docket_number: 'MC2' })] }),
+        options,
+        asOf: ASOF,
+    });
+    assert.equal(record.status, 'ok');
+    assert.equal(record.operatingStatus, 'AUTHORITY_PENDING');
+    assert.equal(record.operatingStatusLabel, 'Authority Pending');
+    assert.equal(record.statusLabel, AUTHORITY_PENDING_STATUS_LABEL);
+    assert.equal(record.statusLabel, 'Authority Pending');
+    assert.notEqual(record.statusLabel, 'Active');
+    assert.equal(record.usdotStatusLabel, 'Active');
+    assertMatchesSchema(record);
+});
+
+test('statusLabel priority: OOS > Authority Inactive > Authority Pending > Active', async () => {
+    const run = async (oos, authority) => (await enrichCarrier(item, match, {
+        client: fakeClient({ ...handlers, outOfService: oos, authority }), options, asOf: ASOF,
+    })).statusLabel;
+    assert.equal(await run(handlers.outOfService, [authRow('Pending')]), OOS_STATUS_LABEL);
+    assert.equal(await run(handlers.outOfService, [authRow('Inactive')]), OOS_STATUS_LABEL);
+    assert.equal(await run([], [authRow('Inactive')]), AUTHORITY_INACTIVE_STATUS_LABEL);
+    assert.equal(await run([], [authRow('Pending')]), AUTHORITY_PENDING_STATUS_LABEL);
+    assert.equal(await run([], [authRow('Pending'), authRow('Active', { docket_number: 'MC3' })]), 'Active');
+    assert.equal(await run([], [authRow('Active')]), 'Active');
+});
+
 test('an out-of-service order outranks inactive authority in statusLabel', async () => {
     const record = await enrichCarrier(item, match, {
         client: fakeClient({ ...handlers, authority: [authRow('Inactive')] }), options, asOf: ASOF,
@@ -304,7 +332,8 @@ test('an out-of-service order outranks inactive authority in statusLabel', async
 test('headlineStatusLabel maps every operating status', () => {
     assert.equal(headlineStatusLabel('OUT_OF_SERVICE', 'Active'), 'Out of Service (federal order)');
     assert.equal(headlineStatusLabel('AUTHORITY_INACTIVE', 'Active'), 'Authority Inactive');
-    for (const status of ['ACTIVE', 'ACTIVE_UNVERIFIED', 'AUTHORITY_PENDING']) assert.equal(headlineStatusLabel(status, 'Active'), 'Active');
+    assert.equal(headlineStatusLabel('AUTHORITY_PENDING', 'Active'), 'Authority Pending');
+    for (const status of ['ACTIVE', 'ACTIVE_UNVERIFIED']) assert.equal(headlineStatusLabel(status, 'Active'), 'Active');
     assert.equal(headlineStatusLabel('USDOT_INACTIVE', 'Inactive'), 'Inactive');
 });
 
