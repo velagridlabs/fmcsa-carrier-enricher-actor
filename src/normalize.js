@@ -479,6 +479,42 @@ export function normalizeAuthority(rows) {
     };
 }
 
+export function emptyAuthorityHistory(status) {
+    return { status, latestGrant: null, heldSince: null };
+}
+
+/**
+ * yu5v-wbh6 has one row per status change of each authority (docket number + authority type).
+ *
+ * The grant date of an authority is the day it was FIRST held: its earliest Active or Inactive row. Only
+ * authorities with a 'Granted' row count. FMCSA writes a new 'Granted' row when an old authority comes back
+ * after a suspension, so the newest 'Granted' row alone would report decades-old authorities as new.
+ * `latestGrant` is the most recently granted authority; `heldSince` is the earliest date of any authority.
+ */
+export function normalizeAuthorityHistory(rows) {
+    const byAuthority = new Map();
+    let heldSince = null;
+    for (const row of rows) {
+        const status = code(row.op_auth_status);
+        const date = isoDate(row.status_change_date);
+        if (!date || (status !== 'ACTIVE' && status !== 'INACTIVE')) continue;
+        const docketNumber = cleanStr(row.docket_number);
+        const authorityType = cleanStr(row.op_auth_type) ?? 'Operating authority';
+        const key = `${docketNumber}|${authorityType}`;
+        const entry = byAuthority.get(key) ?? { date, authorityType, docketNumber, granted: false };
+        if (date < entry.date) entry.date = date;
+        if (status === 'ACTIVE' && code(row.reason) === 'GRANTED') entry.granted = true;
+        byAuthority.set(key, entry);
+        if (heldSince === null || date < heldSince) heldSince = date;
+    }
+    const [latest] = [...byAuthority.values()].filter((entry) => entry.granted)
+        .sort((a, b) => b.date.localeCompare(a.date) || (a.docketNumber ?? '').localeCompare(b.docketNumber ?? '')
+            || a.authorityType.localeCompare(b.authorityType));
+    if (!latest) return { status: 'no_grant_on_file', latestGrant: null, heldSince };
+    const { date, authorityType, docketNumber } = latest;
+    return { status: 'ok', latestGrant: { date, authorityType, docketNumber }, heldSince };
+}
+
 /**
  * One status a broker can act on. Never "Active" while a federal out-of-service order is in effect or every
  * operating authority is inactive. ACTIVE_UNVERIFIED means the out-of-service check did not answer.

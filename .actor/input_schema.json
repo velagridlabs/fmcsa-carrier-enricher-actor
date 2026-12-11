@@ -1,6 +1,6 @@
 {
   "title": "FMCSA Carrier, Insurance & Risk Bulk Enricher Input",
-  "description": "Provide at least one USDOT number, MC/MX/FF docket number, pasted list or company name. Only successfully enriched carriers are billed.",
+  "description": "Provide at least one USDOT number, MC/MX/FF docket number, pasted list or company name. Each carrier delivered with status ok is billed once, including every match of a name search. Not-found, invalid and error rows are free.",
   "type": "object",
   "schemaVersion": 1,
   "properties": {
@@ -28,7 +28,7 @@
     "searchQueries": {
       "title": "Company name searches",
       "type": "array",
-      "description": "Legal or DBA name prefixes, 2 to 80 characters. Letters, digits, spaces and & . , - / are allowed, plus apostrophes inside words. Active carriers are returned first.",
+      "description": "Legal or DBA name prefixes, 2 to 80 characters. Letters, digits, spaces and & . , - / are allowed, plus apostrophes inside words. Carriers with an active USDOT registration are returned first, then the closest name matches. Billing: every carrier returned with status ok is charged as one carrier-enriched event, so one search can bill up to 'Max carriers per name search' carriers. A search with no match is free.",
       "editor": "stringList"
     },
     "stateFilter": {
@@ -41,7 +41,7 @@
     "maxResultsPerQuery": {
       "title": "Max carriers per name search",
       "type": "integer",
-      "description": "Maximum carriers returned for each company name search.",
+      "description": "Maximum carriers returned, and therefore charged, for each company name search. Each returned ok carrier is one carrier-enriched event; lower this to cap the cost of broad names.",
       "default": 10,
       "minimum": 1,
       "maximum": 50

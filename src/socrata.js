@@ -1,5 +1,5 @@
 /**
- * Hardened Socrata client, locked to https://data.transportation.gov and six known datasets.
+ * Hardened Socrata client, locked to https://data.transportation.gov and seven known datasets.
  * The app token is only ever placed in a request header: it is never logged or put in errors.
  */
 
@@ -12,6 +12,7 @@ export const DATASETS = Object.freeze({
     crashes: 'aayw-vxb3',
     outOfService: 'p2mt-9ige',
     authority: 'inys-ebih',
+    authorityHistory: 'yu5v-wbh6',
 });
 
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
@@ -91,7 +92,7 @@ export function createSocrataClient({
         if (wait > 0) await sleep(wait);
     };
 
-    async function attemptOnce(url) {
+    async function attemptOnce(url, requestTimeoutMs) {
         const headers = { Accept: 'application/json', 'User-Agent': 'VelaGridLabs-FMCSA-Enricher/1.0' };
         const sentToken = token;
         if (sentToken) headers['X-App-Token'] = sentToken;
@@ -102,7 +103,7 @@ export function createSocrataClient({
                 method: 'GET',
                 headers,
                 redirect: 'error',
-                signal: AbortSignal.timeout(timeoutMs),
+                signal: AbortSignal.timeout(requestTimeoutMs),
             });
             if (response.status === 200) {
                 const body = await readBounded(response, maxBytes);
@@ -130,12 +131,15 @@ export function createSocrataClient({
         });
     }
 
-    async function query(datasetKey, params) {
+    /** `limits` can only tighten the client's timeout and attempts, for data the record can do without. */
+    async function query(datasetKey, params, limits = {}) {
+        const requestTimeoutMs = Math.min(timeoutMs, limits.timeoutMs ?? timeoutMs);
+        const attempts = Math.min(maxAttempts, limits.maxAttempts ?? maxAttempts);
         const url = buildUrl(datasetKey, params);
         for (let attempt = 1; ; attempt += 1) {
             await pace();
             try {
-                const result = await attemptOnce(url);
+                const result = await attemptOnce(url, requestTimeoutMs);
                 if (result.rejectedToken) {
                     if (token) logger.warning('Socrata rejected the app token; continuing unauthenticated.');
                     token = '';
@@ -144,7 +148,7 @@ export function createSocrataClient({
                 }
                 return result.rows;
             } catch (err) {
-                if (!(err instanceof UpstreamError) || !err.retryable || attempt >= maxAttempts) throw err;
+                if (!(err instanceof UpstreamError) || !err.retryable || attempt >= attempts) throw err;
                 await sleep(backoffDelayMs(attempt, err.retryAfter, random));
             }
         }

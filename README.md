@@ -2,15 +2,15 @@
 
 > **Public Beta:** Verify critical outputs independently while active hardening is underway.
 
-**Zero-maintenance bulk vetting for U.S. motor carriers — USDOT/MC lookup, 6-registry compliance enrichment, and deterministic 0–100 double-brokering risk scoring, by [VelaGrid Labs](https://velagridlabs.com).**
+**Zero-maintenance bulk vetting for U.S. motor carriers — USDOT/MC lookup, 7-dataset FMCSA compliance enrichment, and deterministic 0–100 double-brokering risk scoring, by [VelaGrid Labs](https://velagridlabs.com).**
 
-Each carrier comes back as one audit-ready structured record: FMCSA census profile, federal out-of-service orders, operating-authority status, BIPD insurance filings, operating authority suspension notices, 24-month crash history, and an explainable **0–100 double-brokering risk score** where every point is documented. Grounded in authoritative U.S. DOT / FMCSA federal compliance records with zero LLM hallucinations — connect in 30 seconds for bulk batches, scheduled carrier-list re-checks, webhooks, n8n/Make, or AI agents over MCP without maintaining multi-dataset joins or rate-limit handling yourself.
+Each carrier comes back as one audit-ready structured record: FMCSA census profile, federal out-of-service orders, operating-authority status and grant date, BIPD insurance filings, operating authority suspension notices, 24-month crash history, and an explainable **0–100 double-brokering risk score** where every point is documented. Grounded in authoritative U.S. DOT / FMCSA federal compliance records with zero LLM hallucinations — connect in 30 seconds for bulk batches, scheduled carrier-list re-checks, webhooks, n8n/Make, or AI agents over MCP without maintaining multi-dataset joins or rate-limit handling yourself.
 
 ---
 
 ## Use cases
 
-- **Freight brokers and 3PLs:** screen a carrier list before tendering loads; catch carriers under a federal out-of-service order or without active operating authority, spot brand-new authorities, active registrations with zero trucks and recent suspension notices.
+- **Freight brokers and 3PLs:** screen a carrier list before tendering loads; catch carriers under a federal out-of-service order or without active operating authority, flag operating authority granted or USDOT numbers registered in the last 90 days ([how it is dated](#new-authority-detection)), motor carriers with zero trucks, and recent suspension notices.
 - **Factoring and cargo insurance:** enrich a portfolio of USDOT numbers with fleet size, filings and crash counts.
 - **Compliance teams:** re-run your approved-carrier list on a schedule and review score changes.
 - **Sales and lead generation:** find carriers by name and state with registered phone, email and fleet size.
@@ -37,9 +37,9 @@ Provide at least one of `dotNumbers`, `mcNumbers`, `usdotsText` or `searchQuerie
 | `dotNumbers` | string[] | | USDOT numbers (1–9 digits) in any common form: `264184`, `USDOT#264184`, `USDOT 264184`, `DOT: 264184`, `US DOT 264184`, `000264184`, `264184.0`, `1,451,130`. A pasted CSV row (`"264184","ACME LLC"`, `ACME LLC,264184`, `USDOT#264184, MC-133655`) is one carrier; an entry listing several numbers (`264184, 239039`) is split. An entry labelled `MC-…` is looked up as a docket. Leading zeros and duplicates are removed. |
 | `mcNumbers` | string[] | | `MC-123456`, `MC123456`, `MC#123456`, `MC 123456`, `MC - 123456`, `MX-…`, `FF-…`; bare digits mean MC. |
 | `usdotsText` | string | | Pasted lines or a CSV/TSV table. A header naming a USDOT/DOT and/or MC/docket column limits reading to those columns (bare digits under MC mean MC); without one, each row gives one carrier. Lines with no valid number become free `error` rows. |
-| `searchQueries` | string[] | | Legal or DBA name **prefix**, 2–80 characters. Active carriers first. |
+| `searchQueries` | string[] | | Legal or DBA name **prefix**, 2–80 characters. Active USDOT registrations first, then the closest name matches. **Every returned `ok` match is billed**, see [pricing](#pay-per-event-pricing). |
 | `stateFilter` | string | | 2-letter US/CA/MX code. Applies to name searches only. |
-| `maxResultsPerQuery` | integer 1–50 | `10` | Carriers per name search. |
+| `maxResultsPerQuery` | integer 1–50 | `10` | Most carriers one name search can return, and bill. |
 | `maxItems` | integer 1–5000 | `200` | Cap on records written, including free ones. |
 | `includeInsurance` | boolean | `true` | Insurance filings. |
 | `includeRevocations` | boolean | `true` | Suspension and revocation notices. |
@@ -79,6 +79,9 @@ Abridged example from a live run (contact email replaced):
   "mcs150Date": "2024-07-23",
   "addDate": "1974-06-01",
   "authorityAgeDays": 19183,
+  "authorityGrantDate": "1992-04-24",
+  "authorityGrantAgeDays": 12646,
+  "authorityHistoryStatus": "ok",
   "safetyRating": "Satisfactory",
   "insurance": {
     "status": "ok",
@@ -137,6 +140,19 @@ Abridged example from a live run (contact email replaced):
 | `ACTIVE_UNVERIFIED` | USDOT active, but the out-of-service check did not answer this time. Do not treat the carrier as cleared. |
 | `ACTIVE` | USDOT active and no out-of-service order in effect. |
 
+### New-authority detection
+
+`NEW_AUTHORITY_90D` looks at two dates and fires when **either** is 90 days old or less:
+
+- **Authority grant** (`authorityGrantDate`, `authorityGrantAgeDays`): when the carrier's most recently granted operating authority was first granted, from FMCSA authority history (dataset `yu5v-wbh6`). This catches a USDOT number registered years ago that only now received its authority.
+- **USDOT registration** (`addDate`, `authorityAgeDays`): when the USDOT number was added to the census.
+
+The flag's `detail` names the date that triggered it. Good to know:
+
+- An authority that is granted again after a suspension keeps its original date, so it is not reported as new.
+- An established carrier that adds a further authority, such as broker authority, is flagged. The `detail` then also gives the date since which other authority has been on file.
+- The public history does not cover every carrier. `authorityHistoryStatus` reads `no_grant_on_file` when it has no grant, and `unavailable` (with a warning) when it did not answer. Only the USDOT registration date is used then, so a recent grant can be missed.
+
 ### BIPD liability insurance and cancellations
 
 `insurance.activeBipd` has three values, so "unknown" is never reported as "uninsured":
@@ -166,8 +182,8 @@ Points are added up and clamped to 0–100: **LOW** 0–24, **MODERATE** 25–44
 | For-hire carrier or broker, every operating authority inactive / only pending; removes the stability credits | +45 |
 | USDOT not active | +45 |
 | Unsatisfactory safety rating | +45 |
-| Registration younger than 90 days / 180 days | +25 / +12 |
-| Active carrier with 0 power units | +25 |
+| Operating authority granted or USDOT registered in the last 90 days / less than 180 days ago; the younger date counts, once | +25 / +12 |
+| Active motor carrier with 0 power units, including carriers that also hold broker authority. Not applied to broker-only or other non-carrier entities (see below) | +25 |
 | More than 4 drivers per power unit | +15 |
 | MCS-150 older than 24 months / missing | +18 / +12 |
 | Free webmail contact address | +8 |
@@ -181,10 +197,12 @@ Points are added up and clamped to 0–100: **LOW** 0–24, **MODERATE** 25–44
 | No BIPD filing in the public file (`activeBipd: null`) | 0 |
 | 3+ crashes and more than 0.5 per power unit (24 months) | +10 |
 | Fatal crash, fleet under 100 units | +5 |
-| Active, not rated Unsatisfactory, over 3 years registered | −8 |
+| Active, not rated Unsatisfactory, USDOT registered over 3 years ago, no authority granted in the last 180 days | −8 |
 | Active, not rated Unsatisfactory, 10+ power units, no driver anomaly | −6 |
 
-A dataset that is unavailable or skipped never changes the score. The registration-data rules, the out-of-service and operating-authority rules and the cancelled-insurance rule match [CarrierShield](https://carriershield.velagridlabs.com); the suspension, crash and other insurance rules are scored differently, so the two scores can differ.
+**Brokers and zero trucks:** brokers and freight forwarders normally run no trucks, so 0 power units is not a warning sign for them. The rule is skipped when the FMCSA census entity type (`carship`) lists only non-carrier roles (broker, freight forwarder, shipper, intermodal equipment provider, cargo tank facility) **and** no active motor carrier authority is on file. An entity registered as both carrier and broker is treated as a carrier.
+
+A dataset that is unavailable or skipped never adds points. The registration-data rules, the out-of-service and operating-authority rules and the cancelled-insurance rule match [CarrierShield](https://carriershield.velagridlabs.com); the suspension, crash and other insurance rules are scored differently, so the two scores can differ.
 
 ---
 
@@ -193,6 +211,7 @@ A dataset that is unavailable or skipped never changes the score. The registrati
 - **Insurance:** FMCSA's public insurance file does **not** cover every carrier. "No filing found" (`activeBipd: null`) is **not** proof a carrier is uninsured, so it adds **0 points**. A cancellation notice in effect is a positive finding and is scored. Always check the certificate of insurance.
 - **Out-of-service orders:** an order without a rescind date is treated as in effect. If FMCSA lifted an order but has not yet published the rescind date, the carrier is still shown as out of service until the file updates.
 - **Operating authority:** the public authority file does not cover every carrier. No record (`NONE_ON_FILE`) is not proof that authority is missing and adds **0 points**.
+- **New authorities:** grant dates come from a public history file that does not cover every carrier. No `NEW_AUTHORITY_90D` flag is not proof that an authority is old; check `authorityHistoryStatus`.
 - **Suspensions:** the public file starts in May 2026 and lists notices, which may since have been resolved.
 - **Crashes:** records do not assign fault. Large fleets have large raw counts.
 - The score is an automated screening aid built from public records. It is not legal advice, a credit rating, insurance verification or a finding of fraud. Verify operating authority and insurance directly before tendering freight.
@@ -205,6 +224,7 @@ A dataset that is unavailable or skipped never changes the score. The registrati
 | --- | --- | --- |
 | `carrier-enriched` | **$0.004 per carrier** ($4 per 1,000) | A carrier record is delivered with `status: "ok"`. |
 
+- **Name searches bill per match.** Each carrier a search returns with `status: "ok"` is one `carrier-enriched` event, up to `maxResultsPerQuery` per query (default 10, so at most $0.04 per query). Lower it for broad names, or use `dotNumbers` / `mcNumbers` when you know the carrier. A carrier already delivered in the same run is not billed again.
 - **$0 for not-found, invalid input and failed lookups.** If every requested supplemental source fails for a carrier, the record is returned as `error` and not charged.
 - If only some supplemental sources fail, the record is delivered as `ok` (charged), with the missing section marked `unavailable`.
 - Set a maximum total charge on the run; the Actor stops cleanly when it is reached.

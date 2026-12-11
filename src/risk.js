@@ -1,7 +1,7 @@
 /**
  * Deterministic 0-100 double-brokering and compliance risk score.
  *
- * Census rules mirror CarrierShield's risk engine point for point. Supplemental rules only fire on
+ * Registration-data rules mirror CarrierShield's risk engine point for point. Supplemental rules only fire on
  * data actually returned: an unavailable or skipped dataset never adds or removes points.
  */
 import { cleanInt, cleanStr, daysBetween, parseFmcsaDate } from './normalize.js';
@@ -39,7 +39,71 @@ export function scoreToLevel(score) {
 const upper = (raw) => cleanStr(raw)?.toUpperCase() ?? '';
 const iso = (date) => date.toISOString().slice(0, 10);
 
-function censusRules(record, asOf, add) {
+/**
+ * census.carship lists what the entity registered as, joined by ';': C carrier, B broker, F freight forwarder,
+ * S shipper, I intermodal equipment provider, T cargo tank facility. Only a carrier needs trucks.
+ */
+const NON_CARRIER_ENTITY_CODES = new Set(['B', 'F', 'S', 'I', 'T']);
+
+/**
+ * T-057 broker exemption, shared with CarrierShield (T-055). ZERO_POWER_UNITS applies only to motor carriers.
+ * An entity is NOT a motor carrier when both hold:
+ *  1. census `carship` is filled and every code in it is one of B, F, S, I, T (so no 'C', no unknown code);
+ *  2. the authority file (inys-ebih) does not show an ACTIVE motor carrier authority.
+ * A blank carship keeps the carrier treatment; an unavailable authority file leaves rule 1 to decide alone.
+ */
+export function isMotorCarrier(record, authority) {
+    if (authority?.status === 'ok' && authority.carrierAuthority === 'ACTIVE') return true;
+    const codes = upper(record.carship).split(';').map((c) => c.trim()).filter(Boolean);
+    return !codes.length || codes.some((c) => !NON_CARRIER_ENTITY_CODES.has(c));
+}
+
+const NEW_AUTHORITY_DAYS = 90;
+const YOUNG_AUTHORITY_DAYS = 180;
+
+/**
+ * T-057 new-authority rule, shared with CarrierShield (T-055). Two dates count: the USDOT registration
+ * (census add_date) and the most recent first-time authority grant (normalizeAuthorityHistory). The younger one
+ * decides, once: <= 90 days NEW, < 180 days YOUNG. A new or young grant also withholds the tenure credit.
+ * Without a grant date (no row on file, or history unavailable) the USDOT registration decides alone.
+ */
+function authorityAgeRules(record, authorityHistory, { asOf, creditEligible }, add) {
+    const dated = (date) => (date ? { date, age: Math.max(0, daysBetween(date, asOf)) } : null);
+    const usdot = dated(parseFmcsaDate(record.add_date));
+    const latestGrant = authorityHistory?.status === 'ok' ? authorityHistory.latestGrant : null;
+    const grant = dated(parseFmcsaDate(latestGrant?.date));
+    const youngest = Math.min(usdot?.age ?? Infinity, grant?.age ?? Infinity);
+
+    const describe = (isRecent) => {
+        const recentGrant = Boolean(grant && isRecent(grant.age));
+        const recentUsdot = Boolean(usdot && isRecent(usdot.age));
+        let trigger = 'the USDOT registration date';
+        if (recentGrant) trigger = recentUsdot ? 'both the authority grant and the USDOT registration date' : 'the authority grant date';
+        const parts = [`Triggered by ${trigger}.`];
+        if (grant) {
+            const docket = latestGrant.docketNumber ? `, ${latestGrant.docketNumber}` : '';
+            parts.push(`Operating authority (${latestGrant.authorityType}${docket}) granted on ${iso(grant.date)} (${grant.age} days ago).`);
+            if (recentGrant && authorityHistory.heldSince < latestGrant.date) {
+                parts.push(`Other operating authority on file since ${authorityHistory.heldSince}.`);
+            }
+        }
+        if (usdot) parts.push(`USDOT registration added on ${iso(usdot.date)} (${usdot.age} days ago).`);
+        return parts.join(' ');
+    };
+
+    if (youngest <= NEW_AUTHORITY_DAYS) {
+        add('NEW_AUTHORITY_90D', 'high', 25, 'New Authority or USDOT Registration (90 Days or Less)',
+            describe((age) => age <= NEW_AUTHORITY_DAYS));
+    } else if (youngest < YOUNG_AUTHORITY_DAYS) {
+        add('YOUNG_AUTHORITY_180D', 'moderate', 12, 'Young Authority or USDOT Registration (< 180 Days)',
+            describe((age) => age < YOUNG_AUTHORITY_DAYS));
+    } else if (usdot && usdot.age > 1095 && creditEligible) {
+        add('ESTABLISHED_AUTHORITY', 'positive', -8, 'Established Operating History (> 3 Years)',
+            `Active registration since ${iso(usdot.date)}.`);
+    }
+}
+
+function censusRules(record, { authority, authorityHistory }, asOf, add) {
     const statusCode = upper(record.status_code);
     const isActive = statusCode === 'A';
     const isUnsatisfactory = upper(record.safety_rating) === 'U';
@@ -59,24 +123,11 @@ function censusRules(record, asOf, add) {
             "FMCSA lists an 'Unsatisfactory' safety rating (see 49 CFR 385.13).");
     }
 
-    const addDate = parseFmcsaDate(record.add_date);
-    if (addDate) {
-        const age = Math.max(0, daysBetween(addDate, asOf));
-        if (age < 90) {
-            add('NEW_AUTHORITY_90D', 'high', 25, 'Newly Registered Authority (< 90 Days)',
-                `Registration added on ${iso(addDate)} (${age} days ago).`);
-        } else if (age < 180) {
-            add('YOUNG_AUTHORITY_180D', 'moderate', 12, 'Young Operating Authority (< 180 Days)',
-                `Registration added on ${iso(addDate)} (${age} days ago).`);
-        } else if (age > 1095 && creditEligible) {
-            add('ESTABLISHED_AUTHORITY', 'positive', -8, 'Established Operating History (> 3 Years)',
-                `Active registration since ${iso(addDate)}.`);
-        }
-    }
+    authorityAgeRules(record, authorityHistory, { asOf, creditEligible }, add);
 
     const powerUnits = cleanInt(record.power_units) ?? 0;
     const drivers = cleanInt(record.total_drivers) ?? 0;
-    if (powerUnits === 0 && isActive) {
+    if (powerUnits === 0 && isActive && isMotorCarrier(record, authority)) {
         add('ZERO_POWER_UNITS', 'high', 25, 'Zero Power Units on Active Carrier',
             'FMCSA census lists 0 power units on an active registration, a common re-brokering red flag.');
     } else if (powerUnits > 0 && drivers > powerUnits * 4) {
@@ -252,7 +303,7 @@ function crashRules(crashes, census, add) {
 }
 
 export function evaluateRisk(
-    { record, insurance, revocations, crashes, outOfService, authority },
+    { record, insurance, revocations, crashes, outOfService, authority, authorityHistory },
     { asOf = new Date() } = {},
 ) {
     const riskFlags = [];
@@ -260,7 +311,7 @@ export function evaluateRisk(
         riskFlags.push({ code: flagCode, severity, points, label, detail });
     };
 
-    const census = censusRules(record, asOf, add);
+    const census = censusRules(record, { authority, authorityHistory }, asOf, add);
     outOfServiceRules(outOfService, add);
     authorityRules(authority, record, add);
     revocationRules(revocations, asOf, add);

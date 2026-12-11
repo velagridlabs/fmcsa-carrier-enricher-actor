@@ -149,7 +149,32 @@
         "type": [
           "integer",
           "null"
-        ]
+        ],
+        "description": "Age in days of the USDOT registration (addDate), not of the operating authority. See authorityGrantAgeDays."
+      },
+      "authorityGrantDate": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "Date the carrier's most recently granted operating authority was first granted (FMCSA authority history). A re-grant after a suspension keeps the original date. null when no grant is on file or the history was unavailable."
+      },
+      "authorityGrantAgeDays": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "description": "Days since authorityGrantDate."
+      },
+      "authorityHistoryStatus": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "no_grant_on_file",
+          "unavailable",
+          "skipped"
+        ],
+        "description": "ok: a grant date was found. no_grant_on_file: FMCSA's public history has no grant for this carrier, so NEW_AUTHORITY_90D used the USDOT registration date only. unavailable: the history did not answer, same fallback. skipped: not looked up (not-found and error rows)."
       },
       "safetyRating": {
         "type": [
@@ -321,6 +346,8 @@
           "powerUnits",
           "totalDrivers",
           "authorityAgeDays",
+          "authorityGrantDate",
+          "authorityGrantAgeDays",
           "outOfService.inEffect",
           "outOfService.latestOrderDate",
           "outOfService.latestOrderReason",
@@ -385,7 +412,15 @@
             "format": "number"
           },
           "authorityAgeDays": {
-            "label": "Age (days)",
+            "label": "USDOT age (days)",
+            "format": "number"
+          },
+          "authorityGrantDate": {
+            "label": "Authority granted",
+            "format": "text"
+          },
+          "authorityGrantAgeDays": {
+            "label": "Authority age (days)",
             "format": "number"
           },
           "outOfService.inEffect": {

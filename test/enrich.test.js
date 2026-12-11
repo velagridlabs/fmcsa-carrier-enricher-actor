@@ -58,7 +58,7 @@ test('disabled sections are skipped and never queried', async () => {
         client, options: { ...options, includeInsurance: false, includeRevocations: false, includeCrashes: false }, asOf: ASOF,
     });
     // Out-of-service orders and operating authority are safety checks and cannot be switched off.
-    assert.deepEqual(client.calls.map((c) => c.dataset).sort(), ['authority', 'outOfService']);
+    assert.deepEqual(client.calls.map((c) => c.dataset).sort(), ['authority', 'authorityHistory', 'outOfService']);
     assert.equal(record.status, 'ok');
     assert.deepEqual([record.insurance.status, record.revocations.status, record.crashes.status],
         ['skipped', 'skipped', 'skipped']);

@@ -4,7 +4,9 @@ import {
     canonicalId,
     crashWindowStart,
     deriveOperatingStatus,
+    daysBetween,
     emptyAuthority,
+    emptyAuthorityHistory,
     emptyCrashes,
     emptyInsurance,
     emptyOutOfService,
@@ -13,9 +15,11 @@ import {
     normalizeCarrier,
     normalizeCrashes,
     normalizeAuthority,
+    normalizeAuthorityHistory,
     normalizeInsurance,
     normalizeOutOfService,
     normalizeRevocations,
+    parseFmcsaDate,
 } from './normalize.js';
 import { evaluateRisk } from './risk.js';
 
@@ -23,6 +27,8 @@ export const CARRIERSHIELD_BASE = 'https://carriershield.velagridlabs.com/carrie
 export const OOS_STATUS_LABEL = 'Out of Service (federal order)';
 export const AUTHORITY_INACTIVE_STATUS_LABEL = 'Authority Inactive';
 export const AUTHORITY_PENDING_STATUS_LABEL = 'Authority Pending';
+// Dating the authority is an extra: a slow history file must not hold up the record for long.
+const AUTHORITY_HISTORY_LIMITS = Object.freeze({ timeoutMs: 15_000, maxAttempts: 2 });
 
 /**
  * The headline status label. The census USDOT label ("Active") is kept in usdotStatusLabel; the headline never
@@ -62,6 +68,9 @@ export function baseRecord(item, { status, warnings = [], asOf = new Date() }) {
         mcs150Date: null,
         addDate: null,
         authorityAgeDays: null,
+        authorityGrantDate: null,
+        authorityGrantAgeDays: null,
+        authorityHistoryStatus: 'skipped',
         safetyRating: null,
         insurance: emptyInsurance('skipped'),
         revocations: emptyRevocations('skipped'),
@@ -103,6 +112,24 @@ export function pickDocketMatch(rows, docket) {
 }
 
 /**
+ * Name-search order: active USDOT registrations first, then exact names, then names where the query ends on a
+ * whole word, then other prefix matches, then USDOT number. Mirrors the $order of queries.censusSearch.
+ */
+export function rankSearchMatches(rows, query) {
+    const wanted = query.trim().toUpperCase();
+    const relevance = (row) => Math.min(...[row.legal_name, row.dba_name].map((raw) => {
+        const name = String(raw ?? '').trim().toUpperCase();
+        if (name === wanted) return 0;
+        return name.startsWith(`${wanted} `) || name.startsWith(`${wanted},`) ? 1 : 2;
+    }));
+    return rows
+        .map((row) => ({ row, inactive: row.status_code === 'A' ? 0 : 1, relevance: relevance(row) }))
+        .sort((a, b) => a.inactive - b.inactive || a.relevance - b.relevance
+            || Number(a.row.dot_number) - Number(b.row.dot_number))
+        .map((entry) => entry.row);
+}
+
+/**
  * @returns {Promise<Array<{ row: object, docketNumber: string|null, warnings: string[] }>>}
  *          empty when nothing matches. Upstream failures throw.
  */
@@ -128,7 +155,7 @@ export async function resolveInput(item, { client, options }) {
         'census',
         queries.censusSearch(item.value, options.stateFilter, options.maxResultsPerQuery),
     );
-    return rows
+    return rankSearchMatches(rows, item.value)
         .slice(0, options.maxResultsPerQuery)
         .filter((row) => canonicalId(row.dot_number))
         .map((row) => ({ row, docketNumber: null, warnings: [] }));
@@ -159,10 +186,24 @@ export async function enrichCarrier(item, match, { client, options, asOf = new D
         }
     };
 
+    // Authority history only dates the authority. It stays outside `section` on purpose: it must not count as a
+    // delivered supplemental dataset, or a record whose every check failed would become billable.
+    const loadAuthorityHistory = async () => {
+        try {
+            return normalizeAuthorityHistory(await client.query(
+                'authorityHistory', queries.authorityHistoryByDot(dot), AUTHORITY_HISTORY_LIMITS,
+            ));
+        } catch (err) {
+            const reason = err?.name === 'UpstreamError' ? err.message : 'Unexpected response.';
+            warnings.push(`Authority history data unavailable: ${reason} New-authority detection used the USDOT registration date only.`);
+            return emptyAuthorityHistory('unavailable');
+        }
+    };
+
     const since = crashWindowStart(asOf);
     // Out-of-service orders and operating authority are always checked: they decide whether the carrier may
     // operate at all, so they cannot be switched off.
-    const [insurance, revocations, crashes, outOfService, authority] = await Promise.all([
+    const [insurance, revocations, crashes, outOfService, authority, authorityHistory] = await Promise.all([
         section(options.includeInsurance, 'Insurance', emptyInsurance, async () => (
             normalizeInsurance(await client.query('insurance', queries.insuranceByDot(dot)), { asOf })
         )),
@@ -182,10 +223,12 @@ export async function enrichCarrier(item, match, { client, options, asOf = new D
         section(true, 'Operating authority', emptyAuthority, async () => (
             normalizeAuthority(await client.query('authority', queries.authorityByDot(dot)))
         )),
+        loadAuthorityHistory(),
     ]);
     if (outOfService.status !== 'ok') {
         warnings.push('Federal out-of-service orders could not be checked: do not treat this carrier as cleared to operate.');
     }
+    const grantDate = authorityHistory.latestGrant?.date ?? null;
     const operating = deriveOperatingStatus(carrier, outOfService, authority);
 
     const allFailed = requested > 0 && failed === requested;
@@ -200,12 +243,17 @@ export async function enrichCarrier(item, match, { client, options, asOf = new D
         usdotStatusLabel: carrier.statusLabel,
         ...operating,
         docketNumber: match.docketNumber ?? carrier.docketNumber,
+        authorityGrantDate: grantDate,
+        authorityGrantAgeDays: grantDate ? Math.max(0, daysBetween(parseFmcsaDate(grantDate), asOf)) : null,
+        authorityHistoryStatus: authorityHistory.status,
         insurance,
         revocations,
         crashes,
         outOfService,
         operatingAuthority: authority,
-        ...evaluateRisk({ record: match.row, insurance, revocations, crashes, outOfService, authority }, { asOf }),
+        ...evaluateRisk({
+            record: match.row, insurance, revocations, crashes, outOfService, authority, authorityHistory,
+        }, { asOf }),
         carrierShieldUrl: `${CARRIERSHIELD_BASE}${dot}`,
     };
 }

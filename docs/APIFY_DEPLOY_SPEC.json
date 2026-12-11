@@ -9,11 +9,12 @@
   "ppe_event": {
     "carrier-enriched": {
       "eventTitle": "Carrier enriched",
-      "eventDescription": "One US motor carrier successfully enriched and delivered (status ok). Not-found, invalid and failed lookups are free.",
+      "eventDescription": "One carrier or broker delivered with status ok. A name search charges one event per returned ok match, up to maxResultsPerQuery. Not-found, invalid and error rows are free.",
       "eventPriceUsd": 0.004
     }
   },
   "monetization_notes": [
+    "Name search: 1 carrier-enriched event per returned ok carrier match, capped per query by maxResultsPerQuery (default 10, max 50). not_found, invalid and error rows are $0.",
     "The price is a recommendation; if it changes, update the README pricing table to match.",
     "Remove the synthetic 'apify-default-dataset-item' event: with it enabled, free not_found and error rows would be billed."
   ],
@@ -25,6 +26,10 @@
       "note": "Set in the Actor version settings for higher Socrata rate limits. Never commit it."
     }
   ],
+  "detection_rules": {
+    "NEW_AUTHORITY_90D": "+25 when the most recent first-time operating authority grant (yu5v-wbh6) or the USDOT registration date (census add_date) is 90 days old or less. A re-grant of an authority held before is not new. With no grant on file or the history unavailable, only the USDOT registration date is used (see authorityHistoryStatus).",
+    "ZERO_POWER_UNITS": "+25 only for active motor carriers with 0 power units. Not applied when census carship lists only non-carrier codes (B, F, S, I, T) and no active motor carrier authority is on file (inys-ebih)."
+  },
   "default_run_options": {
     "build": "latest",
     "memoryMbytes": 256,
@@ -37,5 +42,5 @@
     "maxResultsPerQuery": 3,
     "maxItems": 10
   },
-  "expected_test_result": "status SUCCEEDED; ok rows for USDOT 264184 and 53467 plus other Schneider National carriers; one not_found row for 999999999; carrier-enriched charged once per ok row only."
+  "expected_test_result": "status SUCCEEDED; ok rows for USDOT 264184 and 53467 plus other Schneider National carriers; one not_found row for 999999999; carrier-enriched charged once per ok row only, including each name-search match (at most maxResultsPerQuery=3 for that query)."
 }

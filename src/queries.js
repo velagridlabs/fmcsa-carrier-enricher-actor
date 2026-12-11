@@ -9,6 +9,7 @@ export const REVOCATION_ROW_LIMIT = 200;
 export const RECENT_CRASH_LIMIT = 10;
 export const OOS_ROW_LIMIT = 100;
 export const AUTHORITY_ROW_LIMIT = 50;
+export const AUTHORITY_HISTORY_ROW_LIMIT = 500;
 
 const DIGITS_RE = /^[0-9]{1,9}$/;
 
@@ -62,8 +63,16 @@ export function censusSearch(query, state, limit) {
     const literal = escapeSoqlLiteral(clean.toUpperCase());
     let where = `(starts_with(upper(legal_name), '${literal}') OR starts_with(upper(dba_name), '${literal}'))`;
     if (state) where += ` AND phy_state = '${state}'`;
-    // 'A' sorts before 'I' and 'P', so active carriers come first and results are stable.
-    return { $where: where, $order: 'status_code, dot_number', $limit: bounded };
+    // Active first, then name relevance, then USDOT number. Ranked by the server so that $limit keeps the best
+    // matches; rankSearchMatches (enrich.js) applies the same order to the returned rows.
+    const either = (test) => `${test('upper(legal_name)')} OR ${test('upper(dba_name)')}`;
+    const exact = either((name) => `${name} = '${literal}'`);
+    const wholeWord = either((name) => `starts_with(${name}, '${literal} ') OR starts_with(${name}, '${literal},')`);
+    return {
+        $where: where,
+        $order: `case(status_code = 'A', 0, true, 1), case(${exact}, 0, ${wholeWord}, 1, true, 2), dot_number`,
+        $limit: bounded,
+    };
 }
 
 export function insuranceByDot(dot) {
@@ -98,6 +107,20 @@ export function authorityByDot(dot) {
         $where: usdotClause('usdot_number', dot),
         $order: 'docket_number',
         $limit: AUTHORITY_ROW_LIMIT,
+    };
+}
+
+/**
+ * Operating authority history (yu5v-wbh6): one row per status change. Pending and Withdrawn rows are
+ * applications, not authority held, so they are left out. Re-grants need the older rows to be told apart from
+ * first grants (see normalizeAuthorityHistory), so the whole history is read, not only the latest grant.
+ */
+export function authorityHistoryByDot(dot) {
+    return {
+        $select: 'docket_number,op_auth_type,op_auth_status,reason,status_change_date',
+        $where: `${usdotClause('usdot_number', dot)} AND op_auth_status in ('Active','Inactive')`,
+        $order: 'status_change_date DESC, docket_number, op_auth_type',
+        $limit: AUTHORITY_HISTORY_ROW_LIMIT,
     };
 }
 
