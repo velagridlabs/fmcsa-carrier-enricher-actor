@@ -4,22 +4,51 @@ import { Actor, log } from 'apify';
 import { parseInput } from './input.js';
 import { createSocrataClient } from './socrata.js';
 import { enrichCarrier, resolveInput } from './enrich.js';
-import { CHARGE_EVENT_NAME, initState, reconcileState, runPipeline } from './pipeline.js';
+import {
+    CHARGE_EVENT_NAME, deliveredCarrierKeys, initState, reconcileState, runPipeline, settlePendingCarrier,
+} from './pipeline.js';
+import {
+    createRunControl, createSerialPersister, registerShutdownHandlers, scheduleTimeoutGuard,
+} from './run_state.js';
 
 export const STATE_KEY = 'RUN_STATE';
-const PERSIST_INTERVAL_MS = 2000;
+export const SUMMARY_KEY = 'OUTPUT';
+const MIGRATION_WAIT_MS = 120_000;
 
-/** Throttled RUN_STATE writer. Writes never overlap, so an older snapshot cannot land last. */
-export function createStatePersister(state, setValue, { intervalMs = PERSIST_INTERVAL_MS, now = Date.now } = {}) {
-    let lastSaved = 0;
-    let chain = Promise.resolve();
-    const save = ({ force = false } = {}) => {
-        if (!force && now() - lastSaved < intervalMs) return chain;
-        lastSaved = now();
-        chain = chain.catch(() => {}).then(() => setValue(STATE_KEY, structuredClone(state)));
-        return chain;
+/** Platform-side guard against billing the same carrier twice in one run (a resurrect keeps the run ID). */
+export const idempotencyKeyFactory = (runId) => (dotNumber) => `${runId}-${CHARGE_EVENT_NAME}-${dotNumber}`;
+
+/**
+ * The KV `OUTPUT` summary, cumulative across resurrected or migrated run segments (counters come from
+ * RUN_STATE). `charged` is the exact count of the Actor's own event from the charging manager, loaded from
+ * the platform at start, so it survives migrations and resurrects; synthetic `apify-*` events are excluded.
+ */
+export function buildSummary({
+    state, inputs, duplicates, flags = {}, isPpe, chargingManager, startedAt, now = Date.now, status = 'succeeded',
+}) {
+    const { counters } = state;
+    return {
+        actor: 'fmcsa-carrier-enricher',
+        vendor: 'VelaGrid Labs',
+        chargeEvent: CHARGE_EVENT_NAME,
+        status,
+        inputs,
+        duplicateInputs: duplicates,
+        pushed: counters.pushed,
+        ok: counters.ok,
+        notFound: counters.notFound,
+        errors: counters.errors,
+        upstreamErrors: counters.upstreamErrors,
+        charged: isPpe ? chargingManager.getChargedEventCount(CHARGE_EVENT_NAME) : 0,
+        duplicatesSkipped: counters.duplicatesSkipped,
+        chargeLimitReached: flags.chargeLimitReached ?? false,
+        itemLimitReached: flags.itemLimitReached ?? false,
+        awaitingChargeConfirmation: state.pending ? 1 : 0,
+        runSegments: state.segments ?? 1,
+        elapsedMs: now() - startedAt,
+        updatedAt: new Date(now()).toISOString(),
+        finishedAt: status === 'running' ? null : new Date(now()).toISOString(),
     };
-    return save;
 }
 
 async function loadAllDatasetItems() {
@@ -34,6 +63,151 @@ async function loadAllDatasetItems() {
         items.push(...page.items);
         if (page.items.length < 1000) return items;
     }
+}
+
+/**
+ * One run segment (a fresh start, a resurrect or a post-migration restart) with every platform dependency
+ * injected. Loads RUN_STATE, reconciles it with the dataset, settles a carrier left unconfirmed by a killed
+ * segment, registers the aborting/migrating/persistState handlers and the timeout guard, runs the pipeline,
+ * and always leaves a durable RUN_STATE and a cumulative OUTPUT.
+ */
+export async function executeRun({
+    items,
+    options,
+    duplicates = 0,
+    isPpe,
+    resolve,
+    enrich,
+    getValue,
+    setValue,
+    loadDeliveredItems,
+    pushData,
+    charge,
+    getRemainingBudget = () => Infinity,
+    chargingManager,
+    on = () => {},
+    off = () => {},
+    runId = 'local',
+    timeoutAt = null,
+    logger = log,
+    now = Date.now,
+    summaryIntervalMs = 5000,
+}) {
+    const startedAt = now();
+    const state = initState((await getValue(STATE_KEY)) ?? {});
+    state.segments = (Number.isFinite(state.segments) ? state.segments : 0) + 1;
+    // After a migration or resurrection the dataset can be ahead of the last saved state.
+    const deliveredItems = await loadDeliveredItems();
+    reconcileState(state, deliveredItems, options.stateFilter);
+    // The platform's count for this run, loaded by the SDK at start (before this segment charges).
+    const platformChargedCount = isPpe ? chargingManager.getChargedEventCount(CHARGE_EVENT_NAME) : null;
+
+    const control = createRunControl();
+    let totals = null;
+    let status = 'running';
+    const statePersister = createSerialPersister({
+        write: (snapshot) => setValue(STATE_KEY, snapshot),
+        snapshot: () => state,
+        logger,
+        label: STATE_KEY,
+    });
+    const currentSummary = () => buildSummary({
+        state,
+        inputs: items.length,
+        duplicates,
+        flags: totals ?? {},
+        isPpe,
+        chargingManager,
+        startedAt,
+        now,
+        status: control.stopReason ?? status,
+    });
+    const summaryPersister = createSerialPersister({
+        write: (snapshot) => setValue(SUMMARY_KEY, snapshot),
+        snapshot: currentSummary,
+        logger,
+        label: SUMMARY_KEY,
+    });
+    const handlers = registerShutdownHandlers({
+        on,
+        control,
+        flushState: statePersister.flush,
+        flushSummary: summaryPersister.flush,
+        logger,
+    });
+    const cancelTimeoutGuard = scheduleTimeoutGuard({
+        timeoutAt,
+        control,
+        logger,
+        now,
+        onHardStop: async () => {
+            await control.drain();
+            await statePersister.flushSafe();
+            await summaryPersister.flushSafe();
+        },
+    });
+
+    // RUN_STATE on every call (write-ahead and after every charge); OUTPUT at most every few seconds, so even
+    // a hard kill leaves a recent cumulative summary behind.
+    let lastSummaryAt = now();
+    const persist = async () => {
+        await statePersister.flush();
+        if (now() - lastSummaryAt >= summaryIntervalMs) {
+            lastSummaryAt = now();
+            summaryPersister.flushSafe();
+        }
+    };
+
+    try {
+        // Record this segment before anything else can happen in it.
+        await statePersister.flush();
+        await settlePendingCarrier({
+            state,
+            deliveredKeys: deliveredCarrierKeys(deliveredItems),
+            isPpe,
+            charge,
+            platformChargedCount,
+            persist: statePersister.flush,
+            logger,
+        });
+        await summaryPersister.flushSafe();
+        logger.info('Starting FMCSA Carrier, Insurance & Risk Bulk Enricher (VelaGrid Labs)', {
+            inputs: items.length,
+            duplicateInputs: duplicates,
+            ...options,
+            payPerEvent: isPpe,
+            runSegment: state.segments,
+            resumedRecords: state.counters.pushed,
+        });
+
+        totals = await runPipeline({
+            items,
+            options,
+            state,
+            isPpe,
+            getRemainingBudget,
+            resolve,
+            enrich,
+            charge,
+            pushData,
+            persist,
+            control,
+            track: (promise) => control.track(promise),
+            idempotencyKeyFor: idempotencyKeyFactory(runId),
+            logger,
+        });
+        status = 'succeeded';
+    } catch (err) {
+        status = 'failed';
+        throw err;
+    } finally {
+        cancelTimeoutGuard();
+        await statePersister.flushSafe();
+        await summaryPersister.flushSafe();
+        // A later segment in this process registers its own handlers; this one's state is final.
+        for (const [event, handler] of Object.entries(handlers)) off(event, handler);
+    }
+    return { totals, summary: currentSummary(), stopReason: control.stopReason };
 }
 
 export async function main() {
@@ -53,70 +227,58 @@ export async function main() {
     // Never log the input object: it may hold the secret token.
     const appToken = rawInput.socrataAppToken || process.env.SOCRATA_APP_TOKEN;
     const client = createSocrataClient({ appToken, logger: log });
-
-    const state = initState((await Actor.getValue(STATE_KEY)) ?? {});
-    // After a migration or resurrection the dataset can be ahead of the last saved state.
-    reconcileState(state, await loadAllDatasetItems(), options.stateFilter);
-    const persist = createStatePersister(state, (key, value) => Actor.setValue(key, value));
-    const persistNow = () => persist({ force: true }).catch((err) => log.warning(`Could not save state: ${err.message}`));
-    Actor.on('persistState', persistNow);
-    Actor.on('migrating', persistNow);
-    Actor.on('aborting', persistNow);
+    if (appToken) log.info('Using a Socrata app token.');
 
     const chargingManager = Actor.getChargingManager();
     const isPpe = Boolean(chargingManager.getPricingInfo()?.isPayPerEvent);
-    const { actorRunId } = Actor.getEnv();
+    const env = Actor.getEnv();
 
-    log.info('Starting FMCSA Carrier, Insurance & Risk Bulk Enricher (VelaGrid Labs)', {
-        inputs: items.length,
-        duplicateInputs: duplicates,
-        ...options,
-        authenticated: Boolean(appToken),
-        payPerEvent: isPpe,
-        resumedRecords: state.counters.pushed,
-    });
-
-    const startedAt = Date.now();
-    const totals = await runPipeline({
+    const runSegment = () => executeRun({
         items,
         options,
-        state,
+        duplicates,
         isPpe,
-        getRemainingBudget: () => chargingManager.calculateMaxEventChargeCountWithinLimit(CHARGE_EVENT_NAME),
         resolve: (item) => resolveInput(item, { client, options }),
         enrich: (item, match) => enrichCarrier(item, match, { client, options }),
-        charge: ({ eventName, count, dotNumber }) => Actor.charge({
+        getValue: (key) => Actor.getValue(key),
+        setValue: (key, value) => Actor.setValue(key, value),
+        loadDeliveredItems: loadAllDatasetItems,
+        pushData: (record) => Actor.pushData(record),
+        charge: ({ eventName, count, idempotencyKey }) => Actor.charge({
             eventName,
             count,
-            // Platform-side guard against billing the same carrier twice in one run.
-            ...(actorRunId ? { idempotencyKey: `${actorRunId}-${eventName}-${dotNumber}` } : {}),
+            ...(env.actorRunId ? { idempotencyKey } : {}),
         }),
-        pushData: (record) => Actor.pushData(record),
-        persist: (_state, opts) => persist(opts),
+        getRemainingBudget: () => chargingManager.calculateMaxEventChargeCountWithinLimit(CHARGE_EVENT_NAME),
+        chargingManager,
+        // The SDK itself calls Actor.reboot() on migrating and Actor.exit() on aborting; these handlers stop new
+        // work, let the commit in flight finish, and save RUN_STATE and OUTPUT first.
+        on: (event, handler) => Actor.on(event, handler),
+        off: (event, handler) => Actor.off(event, handler),
+        runId: env.actorRunId ?? 'local',
+        timeoutAt: env.timeoutAt ?? null,
         logger: log,
     });
-
-    const summary = {
-        actor: 'fmcsa-carrier-enricher',
-        vendor: 'VelaGrid Labs',
-        chargeEvent: CHARGE_EVENT_NAME,
-        inputs: items.length,
-        duplicateInputs: duplicates,
-        ...totals,
-        elapsedMs: Date.now() - startedAt,
-        finishedAt: new Date().toISOString(),
-    };
-    await Actor.setValue('OUTPUT', summary);
+    let { summary, stopReason } = await runSegment();
+    while (stopReason === 'migrating') {
+        // Never report a migrated run as finished: on the platform the SDK's Actor.reboot() replaces this
+        // container (RUN_STATE and OUTPUT are already saved). If it is still alive after the wait, or when
+        // running locally, where reboot is a no-op, resume here as a new segment.
+        if (Actor.isAtHome()) await new Promise((r) => { setTimeout(r, MIGRATION_WAIT_MS); });
+        log.info('Resuming after the migration event.');
+        ({ summary, stopReason } = await runSegment());
+    }
     log.info('Run finished', summary);
 
-    if (totals.ok === 0 && totals.notFound === 0 && totals.upstreamErrors > 0) {
+    if (summary.ok === 0 && summary.notFound === 0 && summary.upstreamErrors > 0) {
         await Actor.fail('FMCSA data service was unavailable for every lookup. Nothing was charged.');
         return;
     }
 
-    const message = `${totals.ok} carriers enriched, ${totals.notFound} not found, ${totals.errors} errors`
-        + `${totals.chargeLimitReached ? ' (stopped at your maximum total charge)' : ''}`
-        + `${totals.itemLimitReached ? ' (stopped at maxItems)' : ''}.`;
+    const message = `${summary.ok} carriers enriched, ${summary.notFound} not found, ${summary.errors} errors`
+        + `${summary.chargeLimitReached ? ' (stopped at your maximum total charge)' : ''}`
+        + `${summary.itemLimitReached ? ' (stopped at maxItems)' : ''}`
+        + `${stopReason === 'timeout' ? ' (stopped before the run timeout; resurrect the run to continue)' : ''}.`;
     await Actor.exit(message);
 }
 

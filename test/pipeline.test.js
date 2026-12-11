@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { baseRecord } from '../src/enrich.js';
 import { parseInput } from '../src/input.js';
-import { createStatePersister, STATE_KEY } from '../src/main.js';
+import { createSerialPersister } from '../src/run_state.js';
 import { CHARGE_EVENT_NAME, reconcileState, runPipeline } from '../src/pipeline.js';
 import { UpstreamError } from '../src/socrata.js';
 
@@ -185,18 +185,20 @@ test('a failed charge call never leads to a second delivery', async () => {
     assert.equal(p.dataset.length, 1);
 });
 
-test('state persister writes the RUN_STATE key, throttles, and snapshots', async () => {
+test('serial persister: writes never overlap, queued writes coalesce and carry the latest state', async () => {
     const writes = [];
-    let clock = 10_000;
     const state = { n: 1 };
-    const persist = createStatePersister(state, async (key, value) => writes.push([key, value]), { now: () => clock });
-    await persist();
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const persister = createSerialPersister({ write: async (v) => { await gate; writes.push(v.n); }, snapshot: () => state });
+    const first = persister.flush();
+    await new Promise((r) => { setImmediate(r); });
     state.n = 2;
-    await persist();
-    assert.equal(writes.length, 1);
-    await persist({ force: true });
-    clock += 5000;
+    const second = persister.flush();
     state.n = 3;
-    await persist();
-    assert.deepEqual(writes.map(([key, value]) => [key, value.n]), [[STATE_KEY, 1], [STATE_KEY, 2], [STATE_KEY, 3]]);
+    const third = persister.flush();
+    release();
+    await Promise.all([first, second, third]);
+    assert.deepEqual(writes, [1, 3]);
+    assert.equal(second, third);
 });

@@ -13,7 +13,7 @@
     "summary": {
       "type": "string",
       "title": "Run Summary",
-      "description": "JSON summary of the Actor run (total inputs, enriched/not-found/error counts, charged events, budget status, and elapsed time) stored under OUTPUT in the default key-value store.",
+      "description": "JSON summary of the Actor run stored under OUTPUT in the default key-value store, cumulative across resurrected run segments and also written on abort, migration and timeout: status, total inputs, enriched/not-found/error counts, charged events (exact carrier-enriched count), budget status, run segments and elapsed time.",
       "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/OUTPUT"
     }
   }

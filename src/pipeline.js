@@ -5,10 +5,16 @@
  *  - only `status: "ok"` records are charged, once per USDOT per run;
  *  - a record is written first and charged second, so nobody pays for data they did not receive;
  *  - commits are serialized, so concurrent workers cannot both spend the last budget unit;
- *  - progress can be rebuilt from the dataset, so a stale RUN_STATE cannot cause a duplicate.
+ *  - progress can be rebuilt from the dataset, so a stale RUN_STATE cannot cause a duplicate;
+ *  - crash safety (T-036): every billable record is announced in RUN_STATE (`pending`) and persisted BEFORE it
+ *    is written, and RUN_STATE is persisted again right after its charge. Commits are serialized, so after a
+ *    kill at most one record is unconfirmed; the next run segment settles it against the dataset and the
+ *    platform's charged count (settlePendingCarrier), so a resurrect never charges or writes a carrier twice
+ *    and never leaves a delivered carrier unbilled.
  */
 import { inputKey } from './input.js';
 import { baseRecord } from './enrich.js';
+import { settlePendingCommit } from './run_state.js';
 
 export const CHARGE_EVENT_NAME = 'carrier-enriched';
 
@@ -19,7 +25,42 @@ export function initState(state) {
     for (const name of ['pushed', 'ok', 'notFound', 'errors', 'upstreamErrors', 'charged', 'duplicatesSkipped']) {
         target.counters[name] ??= 0;
     }
+    target.pending ??= null;
     return target;
+}
+
+/** Keys of billed carriers present in the dataset (what a pending commit is checked against). */
+export function deliveredCarrierKeys(datasetItems) {
+    return new Set(datasetItems.filter((r) => r.status === 'ok' && r.dotNumber).map((r) => `carrier:${r.dotNumber}`));
+}
+
+/**
+ * Settle the carrier that was between "announced" and "charge confirmed" when the previous run segment died.
+ * reconcileState() has already marked it processed if its row reached the dataset; here it is billed exactly
+ * once (see settlePendingCommit).
+ */
+export async function settlePendingCarrier({
+    state, deliveredKeys, isPpe, charge, platformChargedCount, persist, logger,
+}) {
+    initState(state);
+    const { pending } = state;
+    if (!pending) return { outcome: 'none', chargedCount: 0, eventChargeLimitReached: false };
+    const landed = pending.keys.filter((key) => deliveredKeys.has(key));
+    const result = await settlePendingCommit({
+        pending,
+        landedCount: landed.length,
+        unconfirmedCharges: Number.isFinite(platformChargedCount) ? platformChargedCount - state.counters.charged : 0,
+        isPpe,
+        charge: ({ count, idempotencyKey }) => charge({
+            eventName: CHARGE_EVENT_NAME, count, dotNumber: pending.dotNumber, idempotencyKey,
+        }),
+    });
+    state.counters.charged += result.chargedCount;
+    state.pending = null;
+    await persist();
+    logger?.info(`Resumed USDOT ${pending.dotNumber} from the previous run segment: `
+        + `${landed.length ? 'delivered' : 'not delivered'} (${result.outcome.replace('_', ' ')}).`);
+    return result;
 }
 
 /** Keys that a written record marks as processed. Shared by live commits and restart recovery. */
@@ -71,20 +112,27 @@ export async function runPipeline({
     charge,
     pushData,
     persist = async () => {},
+    control = null,
+    track = (promise) => promise,
+    idempotencyKeyFor = null,
     logger = { info: () => {}, warning: () => {} },
 }) {
     initState(state);
     const { counters, processedKeys } = state;
+    // RUN_STATE must be durable after every charge; a failed write is retried by the next one.
+    const persistSafe = () => Promise.resolve(persist(state)).catch((err) => {
+        logger.warning(`Could not save RUN_STATE: ${err?.message ?? err}`);
+    });
     const commitLock = createMutex();
     let chargeLimitReached = false;
     let itemLimitReached = false;
     let fatalError = null;
 
     const budgetExhausted = () => isPpe && getRemainingBudget() <= 0;
-    const stopped = () => chargeLimitReached || itemLimitReached || fatalError !== null;
+    const stopped = () => chargeLimitReached || itemLimitReached || fatalError !== null || Boolean(control?.stopped);
     const done = (key) => Object.hasOwn(processedKeys, key);
 
-    const commit = (record, key, { upstream = false } = {}) => commitLock(async () => {
+    const commit = (record, key, { upstream = false } = {}) => commitLock(() => track((async () => {
         if (fatalError) return;
         const keys = recordKeys(record, key);
         if (record.status === 'ok' && done(`carrier:${record.dotNumber}`)) {
@@ -101,8 +149,25 @@ export async function runPipeline({
             chargeLimitReached = true;
             return;
         }
+        if (control?.hardStopped) {
+            // Shutdown in progress: not written, not billed, not marked processed; a resume handles it once.
+            return;
+        }
 
-        await pushData(record);
+        const idempotencyKey = idempotencyKeyFor ? idempotencyKeyFor(record.dotNumber) : undefined;
+        if (billable && isPpe) {
+            // Write-ahead: announce the carrier durably before writing it. A failure here is fatal with nothing
+            // written or charged.
+            state.pending = { keys: [`carrier:${record.dotNumber}`], idempotencyKey, dotNumber: record.dotNumber };
+            await persist(state);
+        }
+        try {
+            await pushData(record);
+        } catch (err) {
+            // Set synchronously, so a commit already queued behind this one cannot run.
+            fatalError ??= err;
+            throw err;
+        }
         for (const processed of keys) processedKeys[processed] = record.status;
         counters.pushed += 1;
 
@@ -113,14 +178,28 @@ export async function runPipeline({
         } else {
             counters.ok += 1;
             if (isPpe) {
-                const result = await charge({ eventName: CHARGE_EVENT_NAME, count: 1, dotNumber: record.dotNumber });
+                let result;
+                try {
+                    result = await charge({
+                        eventName: CHARGE_EVENT_NAME, count: 1, dotNumber: record.dotNumber, idempotencyKey,
+                    });
+                } catch (err) {
+                    // The row is delivered; the charge may or may not have reached the platform. The carrier stays
+                    // pending, so a resurrect settles it with the same idempotency key. Set synchronously, so a
+                    // commit already queued behind this one cannot run and replace the pending marker.
+                    fatalError ??= err;
+                    await persistSafe();
+                    throw err;
+                }
                 counters.charged += result?.chargedCount ?? 0;
+                state.pending = null;
                 if (result?.eventChargeLimitReached) chargeLimitReached = true;
             }
         }
         if (counters.pushed >= options.maxItems) itemLimitReached = true;
-        await persist(state, { force: chargeLimitReached });
-    });
+        // Immediately after every charge, never only on the periodic persistState event.
+        await persistSafe();
+    })()));
 
     async function processItem(item) {
         if (item.error) {
@@ -199,7 +278,7 @@ export async function runPipeline({
         };
         await Promise.all(Array.from({ length: Math.min(options.maxConcurrency, queue.length) }, worker));
     }
-    await persist(state, { force: true });
+    await persistSafe();
     if (fatalError) throw fatalError;
 
     if (chargeLimitReached) logger.info('Maximum total charge reached; stopped without processing further carriers.');

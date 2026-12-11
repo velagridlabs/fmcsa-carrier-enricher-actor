@@ -132,7 +132,7 @@ Abridged example from a live run (contact email replaced):
 | --- | --- |
 | `OUT_OF_SERVICE` | A federal out-of-service order is in effect. `statusLabel` reads "Out of Service (federal order)"; `statusCode` and `usdotStatusLabel` keep the census USDOT status. |
 | `USDOT_INACTIVE` | The USDOT registration is not active. |
-| `AUTHORITY_INACTIVE` / `AUTHORITY_PENDING` | USDOT active, but no operating authority is active (all inactive, or only pending). |
+| `AUTHORITY_INACTIVE` / `AUTHORITY_PENDING` | USDOT active, but no operating authority is active (all inactive, or only pending). For `AUTHORITY_INACTIVE`, `statusLabel` reads "Authority Inactive"; `usdotStatusLabel` keeps the census USDOT status. |
 | `ACTIVE_UNVERIFIED` | USDOT active, but the out-of-service check did not answer this time. Do not treat the carrier as cleared. |
 | `ACTIVE` | USDOT active and no out-of-service order in effect. |
 
@@ -207,7 +207,8 @@ A dataset that is unavailable or skipped never changes the score. The registrati
 - **$0 for not-found, invalid input and failed lookups.** If every requested supplemental source fails for a carrier, the record is returned as `error` and not charged.
 - If only some supplemental sources fail, the record is delivered as `ok` (charged), with the missing section marked `unavailable`.
 - Set a maximum total charge on the run; the Actor stops cleanly when it is reached.
-- Progress is saved across platform migrations, so a carrier is not billed twice within a run.
+- Progress (`RUN_STATE`) is saved before every write and right after every charge, not only on periodic checkpoints, so a crash, timeout, abort, migration or resurrect never delivers or bills the same carrier twice within a run, and a carrier that reached your dataset is never left unbilled or billed again.
+- `OUTPUT` is kept up to date during the run, written on abort, migration and shortly before the run timeout, and cumulative across resurrects: `status` (`succeeded`, `aborted`, `timeout`, `failed`), `runSegments`, and `charged` (the exact number of `carrier-enriched` events).
 
 ---
 

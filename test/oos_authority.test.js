@@ -8,7 +8,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { enrichCarrier, OOS_STATUS_LABEL } from '../src/enrich.js';
+import {
+    AUTHORITY_INACTIVE_STATUS_LABEL, enrichCarrier, headlineStatusLabel, OOS_STATUS_LABEL,
+} from '../src/enrich.js';
 import { parseInput } from '../src/input.js';
 import {
     deriveOperatingStatus,
@@ -269,6 +271,41 @@ test('a clean carrier stays Active and LOW', async () => {
         client: fakeClient({ ...handlers, outOfService: [], authority: [authRow('Active')] }), options, asOf: ASOF,
     });
     assert.deepEqual([record.operatingStatus, record.statusLabel, record.riskLevel], ['ACTIVE', 'Active', 'LOW']);
+});
+
+test('authority-inactive carrier: statusLabel reads "Authority Inactive" (as CarrierShield), never "Active"', async () => {
+    const record = await enrichCarrier(item, match, {
+        client: fakeClient({ ...handlers, outOfService: [], authority: [authRow('Inactive'), authRow('Inactive', { docket_number: 'MC2' })] }),
+        options,
+        asOf: ASOF,
+    });
+    assert.equal(record.status, 'ok');
+    assert.equal(record.operatingStatus, 'AUTHORITY_INACTIVE');
+    assert.equal(record.operatingStatusLabel, 'Authority Inactive');
+    assert.equal(record.statusLabel, 'Authority Inactive');
+    assert.equal(record.statusLabel, AUTHORITY_INACTIVE_STATUS_LABEL);
+    assert.notEqual(record.statusLabel, 'Active');
+    assert.ok(['HIGH', 'CRITICAL'].includes(record.riskLevel), record.riskLevel);
+    // The census USDOT status is kept separately.
+    assert.equal(record.statusCode, 'A');
+    assert.equal(record.usdotStatusLabel, 'Active');
+    assertMatchesSchema(record);
+});
+
+test('an out-of-service order outranks inactive authority in statusLabel', async () => {
+    const record = await enrichCarrier(item, match, {
+        client: fakeClient({ ...handlers, authority: [authRow('Inactive')] }), options, asOf: ASOF,
+    });
+    assert.equal(record.operatingStatus, 'OUT_OF_SERVICE');
+    assert.equal(record.statusLabel, OOS_STATUS_LABEL);
+    assert.equal(record.usdotStatusLabel, 'Active');
+});
+
+test('headlineStatusLabel maps every operating status', () => {
+    assert.equal(headlineStatusLabel('OUT_OF_SERVICE', 'Active'), 'Out of Service (federal order)');
+    assert.equal(headlineStatusLabel('AUTHORITY_INACTIVE', 'Active'), 'Authority Inactive');
+    for (const status of ['ACTIVE', 'ACTIVE_UNVERIFIED', 'AUTHORITY_PENDING']) assert.equal(headlineStatusLabel(status, 'Active'), 'Active');
+    assert.equal(headlineStatusLabel('USDOT_INACTIVE', 'Inactive'), 'Inactive');
 });
 
 test('billing is unchanged: one carrier-enriched event per ok OOS record, nothing for errors', async () => {

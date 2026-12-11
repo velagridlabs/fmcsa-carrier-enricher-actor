@@ -21,6 +21,18 @@ import { evaluateRisk } from './risk.js';
 
 export const CARRIERSHIELD_BASE = 'https://carriershield.velagridlabs.com/carrier/';
 export const OOS_STATUS_LABEL = 'Out of Service (federal order)';
+export const AUTHORITY_INACTIVE_STATUS_LABEL = 'Authority Inactive';
+
+/**
+ * The headline status label. The census USDOT label ("Active") is kept in usdotStatusLabel; the headline never
+ * reads "Active" over a federal out-of-service order or when every operating authority is inactive (matches
+ * CarrierShield).
+ */
+export function headlineStatusLabel(operatingStatus, censusLabel) {
+    if (operatingStatus === 'OUT_OF_SERVICE') return OOS_STATUS_LABEL;
+    if (operatingStatus === 'AUTHORITY_INACTIVE') return AUTHORITY_INACTIVE_STATUS_LABEL;
+    return censusLabel;
+}
 
 /** Every output row has the same keys, so the dataset schema always holds. */
 export function baseRecord(item, { status, warnings = [], asOf = new Date() }) {
@@ -179,8 +191,8 @@ export async function enrichCarrier(item, match, { client, options, asOf = new D
         ...baseRecord(item, { status: allFailed ? 'error' : 'ok', warnings, asOf }),
         ...carrier,
         // The census USDOT status is kept in statusCode / usdotStatusLabel; the label never reads "Active" over
-        // an out-of-service order.
-        statusLabel: operating.operatingStatus === 'OUT_OF_SERVICE' ? OOS_STATUS_LABEL : carrier.statusLabel,
+        // an out-of-service order or inactive operating authority.
+        statusLabel: headlineStatusLabel(operating.operatingStatus, carrier.statusLabel),
         usdotStatusLabel: carrier.statusLabel,
         ...operating,
         docketNumber: match.docketNumber ?? carrier.docketNumber,

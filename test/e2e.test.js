@@ -1,0 +1,95 @@
+// End to end: the real Apify SDK, local storage and local pay-per-event emulation; only fetch is stubbed.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const DOTS = Array.from({ length: 10 }, (_, i) => String(1000 + i));
+
+async function runActor(input, { mode = 'ok', env = {} } = {}) {
+    const dir = await mkdtemp(path.join(tmpdir(), 'fmcsa-e2e-'));
+    const kv = path.join(dir, 'key_value_stores', 'default');
+    await mkdir(kv, { recursive: true });
+    await writeFile(path.join(kv, 'INPUT.json'), JSON.stringify(input));
+    const run = spawnSync(process.execPath, [
+        '--import', pathToFileURL(path.join(here, 'fixtures-fetch.js')).href, path.join(here, '..', 'src', 'main.js'),
+    ], {
+        encoding: 'utf8',
+        timeout: 60_000,
+        env: {
+            PATH: process.env.PATH,
+            CRAWLEE_STORAGE_DIR: dir,
+            ACTOR_TEST_PAY_PER_EVENT: 'true',
+            ACTOR_USE_CHARGING_LOG_DATASET: 'true',
+            E2E_MODE: mode,
+            ...env,
+        },
+    });
+    const readAll = async (name) => {
+        const folder = path.join(dir, 'datasets', name);
+        const files = await readdir(folder).catch(() => []);
+        return Promise.all(files.filter((f) => /^\d+\.json$/.test(f)).map(async (f) => JSON.parse(await readFile(path.join(folder, f)))));
+    };
+    const readKey = (key) => readFile(path.join(kv, `${key}.json`), 'utf8').then(JSON.parse, () => null);
+    const result = {
+        code: run.status,
+        log: `${run.stdout}${run.stderr}`,
+        items: await readAll('default'),
+        charged: (await readAll('charging_log')).filter((c) => c.eventName === 'carrier-enriched').reduce((sum, c) => sum + c.chargedCount, 0),
+        output: await readKey('OUTPUT'),
+        state: await readKey('RUN_STATE'),
+    };
+    await rm(dir, { recursive: true, force: true });
+    return result;
+}
+
+const okRows = (items) => items.filter((i) => i.status === 'ok');
+
+test('end to end: charges once per ok carrier, not_found is free, OUTPUT.charged is the SDK count', async () => {
+    const run = await runActor({ dotNumbers: [...DOTS.slice(0, 4), '999001'] });
+    assert.equal(run.code, 0, run.log);
+    assert.equal(run.items.length, 5);
+    assert.equal(okRows(run.items).length, 4);
+    assert.equal(run.charged, 4);
+    assert.equal(run.output.charged, 4);
+    assert.equal(run.output.notFound, 1);
+    assert.equal(run.output.status, 'succeeded');
+    assert.equal(run.state.pending, null);
+});
+
+test('end to end: an aborting event drains the commit in flight and writes RUN_STATE and OUTPUT before exit', async () => {
+    const run = await runActor({ dotNumbers: DOTS, maxConcurrency: 1 }, { mode: 'aborting' });
+    assert.equal(run.code, 0, run.log);
+    assert.equal(okRows(run.items).length, 3);
+    assert.equal(run.charged, 3);
+    assert.equal(run.output.status, 'aborted');
+    assert.equal(run.output.charged, 3);
+    assert.equal(run.output.ok, 3);
+    assert.equal(run.state.pending, null);
+});
+
+test('end to end: a migrating event saves progress and the run resumes as a new segment without repeats', async () => {
+    const run = await runActor({ dotNumbers: DOTS, maxConcurrency: 2 }, { mode: 'migrating' });
+    assert.equal(run.code, 0, run.log);
+    assert.equal(run.items.length, 10);
+    assert.equal(new Set(run.items.map((i) => i.dotNumber)).size, 10);
+    assert.equal(run.charged, 10);
+    assert.equal(run.output.charged, 10);
+    assert.equal(run.output.status, 'succeeded');
+    assert.equal(run.output.runSegments, 2);
+});
+
+test('end to end: a lost charge response fails the run and leaves the carrier pending for the resurrect', async () => {
+    const run = await runActor({ dotNumbers: DOTS, maxConcurrency: 1 }, { mode: 'chargefail' });
+    assert.notEqual(run.code, 0);
+    assert.equal(okRows(run.items).length, 3);
+    assert.equal(run.charged, 3);
+    assert.equal(run.output.charged, 3);
+    assert.equal(run.output.status, 'failed');
+    assert.equal(run.output.awaitingChargeConfirmation, 1);
+    assert.equal(run.state.pending.dotNumber, '1002');
+});
