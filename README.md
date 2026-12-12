@@ -202,7 +202,7 @@ Points are added up and clamped to 0–100: **LOW** 0–24, **MODERATE** 25–44
 
 **Brokers and zero trucks:** brokers and freight forwarders normally run no trucks, so 0 power units is not a warning sign for them. The rule is skipped when the FMCSA census entity type (`carship`) lists only non-carrier roles (broker, freight forwarder, shipper, intermodal equipment provider, cargo tank facility) **and** no active motor carrier authority is on file. An entity registered as both carrier and broker is treated as a carrier.
 
-A dataset that is unavailable or skipped never adds points. The out-of-service and operating-authority rules, the cancelled-insurance rule and the other registration-data rules match [CarrierShield](https://carriershield.velagridlabs.com). The zero-truck broker exemption and the new-authority rule above (authority grant date, day 90 counted as new) are not in CarrierShield yet, and the suspension, crash and other insurance rules are scored differently, so the two scores can differ.
+A dataset that is unavailable or skipped never adds points. The registration-data rules (including the zero-truck broker exemption and the new-authority rule above), the out-of-service and operating-authority rules and the cancelled-insurance rule match [CarrierShield](https://carriershield.velagridlabs.com); the suspension, crash and other insurance rules are scored differently, so the two scores can differ.
 
 ---
 
