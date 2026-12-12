@@ -318,6 +318,64 @@
       },
       "fetchedAt": {
         "type": "string"
+      },
+      "changeType": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "new",
+          "updated",
+          null
+        ],
+        "description": "Delta mode only. \"new\": this carrier was never delivered through the state store. \"updated\": at least one tracked field changed since it was last delivered. null on not_found and error rows. Absent when deltaMode is off."
+      },
+      "changedFields": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Delta mode only. Paths of the tracked fields that changed: operatingStatus, riskLevel, outOfService.inEffect, outOfService.activeOrderCount, outOfService.rescindedOrderCount, insurance.bipdStatus, crashes.count, crashes.recent.0.reportDate. Empty for \"new\" carriers."
+      },
+      "changes": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "field": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "previousValue": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ],
+              "description": "Value when the carrier was last delivered or last checked. null when there was none on file or the check had never answered."
+            },
+            "currentValue": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            }
+          }
+        },
+        "description": "Delta mode only. One entry per changed field with its previous and current value."
+      },
+      "changeSummary": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "Delta mode only. The changes as one line of text, e.g. \"Operating status: ACTIVE -> OUT_OF_SERVICE; Risk level: LOW -> CRITICAL\"."
       }
     }
   },
@@ -470,6 +528,437 @@
           "carrierShieldUrl": {
             "label": "CarrierShield",
             "format": "link"
+          },
+          "inputType": {
+            "label": "Input type",
+            "format": "text"
+          },
+          "inputValue": {
+            "label": "Input",
+            "format": "text"
+          }
+        }
+      }
+    },
+    "out_of_service": {
+      "title": "Out-of-service orders",
+      "description": "Out-of-service columns first for every delivered carrier. Views choose columns, not rows: keep rows where \"OOS order in effect\" is true. An empty value means the check did not answer, not that the carrier is clear.",
+      "transformation": {
+        "flatten": [
+          "outOfService",
+          "operatingAuthority"
+        ],
+        "fields": [
+          "outOfService.inEffect",
+          "legalName",
+          "dotNumber",
+          "docketNumber",
+          "operatingStatusLabel",
+          "outOfService.latestOrderDate",
+          "outOfService.latestOrderReason",
+          "outOfService.activeOrderCount",
+          "outOfService.rescindedOrderCount",
+          "outOfService.latestRescindDate",
+          "outOfService.status",
+          "usdotStatusLabel",
+          "operatingAuthority.overall",
+          "riskLevel",
+          "phyState",
+          "phone",
+          "carrierShieldUrl",
+          "fetchedAt"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "outOfService.inEffect": {
+            "label": "OOS order in effect",
+            "format": "boolean"
+          },
+          "legalName": {
+            "label": "Legal name",
+            "format": "text"
+          },
+          "dotNumber": {
+            "label": "USDOT",
+            "format": "text"
+          },
+          "docketNumber": {
+            "label": "Docket",
+            "format": "text"
+          },
+          "operatingStatusLabel": {
+            "label": "Operating status",
+            "format": "text"
+          },
+          "outOfService.latestOrderDate": {
+            "label": "OOS order date",
+            "format": "text"
+          },
+          "outOfService.latestOrderReason": {
+            "label": "OOS reason",
+            "format": "text"
+          },
+          "outOfService.activeOrderCount": {
+            "label": "OOS orders in effect",
+            "format": "number"
+          },
+          "outOfService.rescindedOrderCount": {
+            "label": "Rescinded OOS orders",
+            "format": "number"
+          },
+          "outOfService.latestRescindDate": {
+            "label": "Latest rescind date",
+            "format": "text"
+          },
+          "outOfService.status": {
+            "label": "OOS check",
+            "format": "text"
+          },
+          "usdotStatusLabel": {
+            "label": "USDOT status",
+            "format": "text"
+          },
+          "operatingAuthority.overall": {
+            "label": "Authority",
+            "format": "text"
+          },
+          "riskLevel": {
+            "label": "Risk level",
+            "format": "text"
+          },
+          "phyState": {
+            "label": "State",
+            "format": "text"
+          },
+          "phone": {
+            "label": "Phone",
+            "format": "text"
+          },
+          "carrierShieldUrl": {
+            "label": "CarrierShield",
+            "format": "link"
+          },
+          "fetchedAt": {
+            "label": "Checked at",
+            "format": "text"
+          }
+        }
+      }
+    },
+    "high_risk": {
+      "title": "High risk carriers",
+      "description": "Risk columns first for every delivered carrier, with the flags behind the score. Views choose columns, not rows: keep rows where risk level is HIGH or CRITICAL (score 45 or more).",
+      "transformation": {
+        "flatten": [
+          "outOfService",
+          "operatingAuthority",
+          "insurance",
+          "revocations",
+          "crashes"
+        ],
+        "fields": [
+          "riskLevel",
+          "riskScore",
+          "legalName",
+          "dotNumber",
+          "docketNumber",
+          "operatingStatusLabel",
+          "riskFlags",
+          "outOfService.inEffect",
+          "operatingAuthority.overall",
+          "insurance.bipdStatus",
+          "authorityGrantAgeDays",
+          "authorityAgeDays",
+          "powerUnits",
+          "totalDrivers",
+          "revocations.count",
+          "crashes.count",
+          "crashes.fatalities",
+          "enrichmentWarnings",
+          "carrierShieldUrl"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "riskLevel": {
+            "label": "Risk level",
+            "format": "text"
+          },
+          "riskScore": {
+            "label": "Risk score",
+            "format": "number"
+          },
+          "legalName": {
+            "label": "Legal name",
+            "format": "text"
+          },
+          "dotNumber": {
+            "label": "USDOT",
+            "format": "text"
+          },
+          "docketNumber": {
+            "label": "Docket",
+            "format": "text"
+          },
+          "operatingStatusLabel": {
+            "label": "Operating status",
+            "format": "text"
+          },
+          "riskFlags": {
+            "label": "Risk flags",
+            "format": "array"
+          },
+          "outOfService.inEffect": {
+            "label": "OOS order in effect",
+            "format": "boolean"
+          },
+          "operatingAuthority.overall": {
+            "label": "Authority",
+            "format": "text"
+          },
+          "insurance.bipdStatus": {
+            "label": "BIPD status",
+            "format": "text"
+          },
+          "authorityGrantAgeDays": {
+            "label": "Authority age (days)",
+            "format": "number"
+          },
+          "authorityAgeDays": {
+            "label": "USDOT age (days)",
+            "format": "number"
+          },
+          "powerUnits": {
+            "label": "Power units",
+            "format": "number"
+          },
+          "totalDrivers": {
+            "label": "Drivers",
+            "format": "number"
+          },
+          "revocations.count": {
+            "label": "Suspension notices",
+            "format": "number"
+          },
+          "crashes.count": {
+            "label": "Crashes (24m)",
+            "format": "number"
+          },
+          "crashes.fatalities": {
+            "label": "Fatalities (24m)",
+            "format": "number"
+          },
+          "enrichmentWarnings": {
+            "label": "Warnings",
+            "format": "array"
+          },
+          "carrierShieldUrl": {
+            "label": "CarrierShield",
+            "format": "link"
+          }
+        }
+      }
+    },
+    "insurance_gaps": {
+      "title": "Insurance gaps",
+      "description": "BIPD liability insurance columns first for every delivered carrier. Views choose columns, not rows: keep rows where BIPD status is cancelled, cancellation_pending or not_yet_effective. \"unfiled\" means no filing in FMCSA's partial public file: unknown, not uninsured.",
+      "transformation": {
+        "flatten": [
+          "insurance"
+        ],
+        "fields": [
+          "insurance.bipdStatus",
+          "insurance.activeBipd",
+          "insurance.bipdCancellationDate",
+          "legalName",
+          "dotNumber",
+          "docketNumber",
+          "insurance.maxCoverageUsd",
+          "insurance.activeBipdPolicyCount",
+          "insurance.bipdCancellationNoticeCount",
+          "insurance.insurers",
+          "insurance.status",
+          "operatingStatusLabel",
+          "riskLevel",
+          "phone",
+          "emailAddress",
+          "carrierShieldUrl"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "insurance.bipdStatus": {
+            "label": "BIPD status",
+            "format": "text"
+          },
+          "insurance.activeBipd": {
+            "label": "BIPD in force",
+            "format": "boolean"
+          },
+          "insurance.bipdCancellationDate": {
+            "label": "BIPD cancellation date",
+            "format": "text"
+          },
+          "legalName": {
+            "label": "Legal name",
+            "format": "text"
+          },
+          "dotNumber": {
+            "label": "USDOT",
+            "format": "text"
+          },
+          "docketNumber": {
+            "label": "Docket",
+            "format": "text"
+          },
+          "insurance.maxCoverageUsd": {
+            "label": "Max BIPD (USD)",
+            "format": "number"
+          },
+          "insurance.activeBipdPolicyCount": {
+            "label": "BIPD policies in force",
+            "format": "number"
+          },
+          "insurance.bipdCancellationNoticeCount": {
+            "label": "Cancellation notices",
+            "format": "number"
+          },
+          "insurance.insurers": {
+            "label": "Insurers in force",
+            "format": "array"
+          },
+          "insurance.status": {
+            "label": "Insurance check",
+            "format": "text"
+          },
+          "operatingStatusLabel": {
+            "label": "Operating status",
+            "format": "text"
+          },
+          "riskLevel": {
+            "label": "Risk level",
+            "format": "text"
+          },
+          "phone": {
+            "label": "Phone",
+            "format": "text"
+          },
+          "emailAddress": {
+            "label": "Email",
+            "format": "text"
+          },
+          "carrierShieldUrl": {
+            "label": "CarrierShield",
+            "format": "link"
+          }
+        }
+      }
+    },
+    "delta_changes": {
+      "title": "Delta changes (new and changed carriers)",
+      "description": "For deltaMode runs: every delivered carrier is new to your state store or had a compliance change since it was last delivered, with the previous and current value of each changed field. Unchanged carriers are not delivered and not billed.",
+      "transformation": {
+        "flatten": [
+          "outOfService",
+          "insurance",
+          "crashes"
+        ],
+        "fields": [
+          "changeType",
+          "changeSummary",
+          "legalName",
+          "dotNumber",
+          "docketNumber",
+          "operatingStatusLabel",
+          "riskLevel",
+          "riskScore",
+          "outOfService.inEffect",
+          "insurance.bipdStatus",
+          "crashes.count",
+          "changedFields",
+          "changes",
+          "status",
+          "enrichmentWarnings",
+          "carrierShieldUrl",
+          "fetchedAt",
+          "inputType",
+          "inputValue"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "changeType": {
+            "label": "Change",
+            "format": "text"
+          },
+          "changeSummary": {
+            "label": "What changed",
+            "format": "text"
+          },
+          "legalName": {
+            "label": "Legal name",
+            "format": "text"
+          },
+          "dotNumber": {
+            "label": "USDOT",
+            "format": "text"
+          },
+          "docketNumber": {
+            "label": "Docket",
+            "format": "text"
+          },
+          "operatingStatusLabel": {
+            "label": "Operating status",
+            "format": "text"
+          },
+          "riskLevel": {
+            "label": "Risk level",
+            "format": "text"
+          },
+          "riskScore": {
+            "label": "Risk score",
+            "format": "number"
+          },
+          "outOfService.inEffect": {
+            "label": "OOS order in effect",
+            "format": "boolean"
+          },
+          "insurance.bipdStatus": {
+            "label": "BIPD status",
+            "format": "text"
+          },
+          "crashes.count": {
+            "label": "Crashes (24m)",
+            "format": "number"
+          },
+          "changedFields": {
+            "label": "Changed fields",
+            "format": "array"
+          },
+          "changes": {
+            "label": "Previous and current values",
+            "format": "array"
+          },
+          "status": {
+            "label": "Result",
+            "format": "text"
+          },
+          "enrichmentWarnings": {
+            "label": "Warnings",
+            "format": "array"
+          },
+          "carrierShieldUrl": {
+            "label": "CarrierShield",
+            "format": "link"
+          },
+          "fetchedAt": {
+            "label": "Checked at",
+            "format": "text"
           },
           "inputType": {
             "label": "Input type",

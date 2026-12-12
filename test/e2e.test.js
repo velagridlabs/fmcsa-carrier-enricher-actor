@@ -10,8 +10,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DOTS = Array.from({ length: 10 }, (_, i) => String(1000 + i));
 
-async function runActor(input, { mode = 'ok', env = {} } = {}) {
-    const dir = await mkdtemp(path.join(tmpdir(), 'fmcsa-e2e-'));
+async function runActor(input, { mode = 'ok', env = {}, account = null } = {}) {
+    // `account`: a storage folder that outlives the run, as named stores do on the platform.
+    const dir = account ?? await mkdtemp(path.join(tmpdir(), 'fmcsa-e2e-'));
+    if (account) await rm(path.join(dir, 'datasets'), { recursive: true, force: true });
     const kv = path.join(dir, 'key_value_stores', 'default');
     await mkdir(kv, { recursive: true });
     await writeFile(path.join(kv, 'INPUT.json'), JSON.stringify(input));
@@ -43,7 +45,7 @@ async function runActor(input, { mode = 'ok', env = {} } = {}) {
         output: await readKey('OUTPUT'),
         state: await readKey('RUN_STATE'),
     };
-    await rm(dir, { recursive: true, force: true });
+    if (!account) await rm(dir, { recursive: true, force: true });
     return result;
 }
 
@@ -92,4 +94,39 @@ test('end to end: a lost charge response fails the run and leaves the carrier pe
     assert.equal(run.output.status, 'failed');
     assert.equal(run.output.awaitingChargeConfirmation, 1);
     assert.equal(run.state.pending.dotNumber, '1002');
+});
+
+test('end to end: delta mode over three runs with a real named store delivers and charges only the changed carrier', async () => {
+    const account = await mkdtemp(path.join(tmpdir(), 'fmcsa-e2e-delta-'));
+    const input = { dotNumbers: [...DOTS.slice(0, 4), '999001'], deltaMode: true, stateStoreName: 'e2e-watch' };
+    try {
+        const first = await runActor(input, { account });
+        assert.equal(first.code, 0, first.log);
+        assert.equal(first.charged, 4);
+        assert.ok(okRows(first.items).every((r) => r.changeType === 'new'));
+
+        const second = await runActor(input, { account });
+        assert.equal(second.code, 0, second.log);
+        assert.equal(okRows(second.items).length, 0);
+        assert.equal(second.charged, 0);
+        assert.equal(second.output.deltaSkippedUnchanged, 4);
+        assert.match(second.log, /0 new and 0 changed carriers delivered, 4 unchanged skipped at \$0/);
+
+        const third = await runActor(input, { account, env: { E2E_OOS: '1002' } });
+        assert.equal(third.code, 0, third.log);
+        assert.deepEqual(okRows(third.items).map((r) => [r.dotNumber, r.changeType]), [['1002', 'updated']]);
+        assert.equal(third.charged, 1);
+        assert.deepEqual(third.items.find((r) => r.status === 'ok').changes[0], {
+            field: 'operatingStatus', label: 'Operating status', previousValue: 'ACTIVE', currentValue: 'OUT_OF_SERVICE',
+        });
+
+        const foreign = path.join(account, 'key_value_stores', 'e2e-watch', 'MANIFEST.json');
+        await writeFile(foreign, JSON.stringify({ actor: 'someone-else' }));
+        const refused = await runActor(input, { account });
+        assert.notEqual(refused.code, 0);
+        assert.match(refused.log, /already used by something else.*Use another stateStoreName/);
+        assert.equal(refused.charged, 0);
+    } finally {
+        await rm(account, { recursive: true, force: true });
+    }
 });

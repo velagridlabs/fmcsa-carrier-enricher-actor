@@ -1,20 +1,25 @@
 {
   "name": "fmcsa-carrier-enricher",
   "title": "FMCSA Carrier, Insurance & Risk Bulk Enricher",
-  "description": "Zero-maintenance bulk FMCSA carrier vetting: joins authoritative U.S. DOT census, BIPD insurance filings, suspension notices, and 24-month crashes into one audit-ready record with a deterministic 0-100 double-brokering risk score. Not-found and failed lookups are free.",
+  "description": "Zero-maintenance FMCSA carrier vetting and monitoring: U.S. DOT census, out-of-service orders, authority, BIPD insurance, suspensions and crashes in one record with an explainable 0-100 risk score. Delta mode bills only new or changed carriers. Not-found and failed lookups are free.",
   "seoTitle": "FMCSA Carrier Vetting, Insurance & Risk Pipeline & MCP",
-  "seoDescription": "Bulk USDOT & MC vetting with authoritative FMCSA census, insurance filings, suspensions, 24m crashes & 0-100 risk score for workflows and MCP agents. $4/1k.",
-  "categories": ["BUSINESS", "LEAD_GENERATION", "AUTOMATION"],
+  "seoDescription": "Bulk USDOT & MC vetting with FMCSA insurance, out-of-service, authority & crash data and a 0-100 risk score. Delta mode: only what changed. MCP-ready. $4/1k.",
+  "categories": [
+    "BUSINESS",
+    "LEAD_GENERATION",
+    "AUTOMATION"
+  ],
   "github_repo": "velagridlabs/fmcsa-carrier-enricher-actor",
   "ppe_event": {
     "carrier-enriched": {
       "eventTitle": "Carrier enriched",
-      "eventDescription": "One carrier or broker delivered with status ok. A name search charges one event per returned ok match, up to maxResultsPerQuery. Not-found, invalid and error rows are free.",
+      "eventDescription": "One carrier or broker delivered with status ok. A name search charges one event per returned ok match, up to maxResultsPerQuery. Not-found, invalid and error rows are free, and so are unchanged carriers skipped in delta mode.",
       "eventPriceUsd": 0.004
     }
   },
   "monetization_notes": [
     "Name search: 1 carrier-enriched event per returned ok carrier match, capped per query by maxResultsPerQuery (default 10, max 50). not_found, invalid and error rows are $0.",
+    "Delta mode adds no event: carriers skipped as unchanged are never written or charged; keep carrier-enriched as the only event.",
     "The price is a recommendation; if it changes, update the README pricing table to match.",
     "Remove the synthetic 'apify-default-dataset-item' event: with it enabled, free not_found and error rows would be billed."
   ],
@@ -36,11 +41,29 @@
     "timeoutSecs": 3600
   },
   "test_input": {
-    "dotNumbers": ["264184", "999999999"],
-    "mcNumbers": ["MC-138328"],
-    "searchQueries": ["Schneider National"],
+    "dotNumbers": [
+      "264184",
+      "999999999"
+    ],
+    "mcNumbers": [
+      "MC-138328"
+    ],
+    "searchQueries": [
+      "Schneider National"
+    ],
     "maxResultsPerQuery": 3,
     "maxItems": 10
   },
-  "expected_test_result": "status SUCCEEDED; ok rows for USDOT 264184 and 53467 plus other Schneider National carriers; one not_found row for 999999999; carrier-enriched charged once per ok row only, including each name-search match (at most maxResultsPerQuery=3 for that query)."
+  "expected_test_result": "status SUCCEEDED; ok rows for USDOT 264184 and 53467 plus other Schneider National carriers; one not_found row for 999999999; carrier-enriched charged once per ok row only, including each name-search match (at most maxResultsPerQuery=3 for that query).",
+  "test_input_delta": {
+    "dotNumbers": [
+      "264184",
+      "53467",
+      "999999999"
+    ],
+    "deltaMode": true,
+    "stateStoreName": "qa-fmcsa-delta-smoke",
+    "maxItems": 10
+  },
+  "expected_test_result_delta": "Run twice with test_input_delta. Run 1: SUCCEEDED, ok rows for USDOT 264184 and 53467 with changeType 'new', one free not_found row, charged 2, OUTPUT.delta.firstRun true and newCount 2; the named store qa-fmcsa-delta-smoke holds MANIFEST, USDOT-264184 and USDOT-53467. Run 2 right after: only the free not_found row, charged 0, OUTPUT.deltaSkippedUnchanged 2 (both are large fleets: if FMCSA published a new crash or other change in between, that carrier is delivered as 'updated' with its changes listed and charged 1). To see a change without waiting for FMCSA, edit values['insurance.bipdStatus'] in the USDOT-53467 record to 'cancelled' and run again: one 'updated' row with previousValue 'cancelled', charged 1. Run 1 and run 2 must be separate runs, which also proves that the Actor can reopen its named store under its platform permission level. Delete the qa-fmcsa-delta-smoke store afterwards."
 }

@@ -1,6 +1,6 @@
 {
   "title": "FMCSA Carrier, Insurance & Risk Bulk Enricher Input",
-  "description": "Provide at least one USDOT number, MC/MX/FF docket number, pasted list or company name. Each carrier delivered with status ok is billed once, including every match of a name search. Not-found, invalid and error rows are free.",
+  "description": "Provide at least one USDOT number, MC/MX/FF docket number, pasted list or company name. Each carrier delivered with status ok is billed once, including every match of a name search. Not-found, invalid and error rows are free, and so are unchanged carriers in delta mode.",
   "type": "object",
   "schemaVersion": 1,
   "properties": {
@@ -49,7 +49,7 @@
     "maxItems": {
       "title": "Max records per run",
       "type": "integer",
-      "description": "Hard cap on dataset records written by the run, including free not-found and error records.",
+      "description": "Hard cap on dataset records written by the run, including free not-found and error records. Unchanged carriers skipped in delta mode do not count.",
       "default": 200,
       "minimum": 1,
       "maximum": 5000
@@ -72,13 +72,33 @@
       "description": "Add crash counts, fatalities, injuries, tow-aways and the most recent crash records.",
       "default": true
     },
+    "deltaMode": {
+      "title": "Delta mode: only new or changed carriers",
+      "type": "boolean",
+      "description": "For scheduled monitoring of a carrier list. Remembers each carrier delivered through the state store below and, on later runs, delivers (and bills) only carriers that are new or whose compliance state changed: federal out-of-service order added or rescinded, BIPD insurance status, operating status, new crashes, or risk level. Each changed carrier lists the previous and current value. Unchanged carriers are skipped at no charge. Off: every matching carrier is delivered, as before.",
+      "default": false,
+      "editor": "checkbox",
+      "sectionCaption": "Change tracking",
+      "sectionDescription": "Turn a scheduled run into a feed of only what changed."
+    },
+    "stateStoreName": {
+      "title": "Delta state store name",
+      "type": "string",
+      "description": "Named key-value store in your Apify account that keeps the last known state of each carrier between runs (used only with delta mode). Use one new name per monitored list: a carrier delivered through a store is not delivered again through it unless it changes. 3-63 letters, digits or hyphens, starting and ending with a letter or digit.",
+      "default": "fmcsa-carrier-enricher-delta-state",
+      "editor": "textfield",
+      "minLength": 3,
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9-]{1,61}[a-zA-Z0-9]$"
+    },
     "maxConcurrency": {
       "title": "Max concurrency",
       "type": "integer",
       "description": "Number of inputs processed in parallel.",
       "default": 3,
       "minimum": 1,
-      "maximum": 10
+      "maximum": 10,
+      "sectionCaption": "Performance and access"
     },
     "socrataAppToken": {
       "title": "Socrata app token (optional)",

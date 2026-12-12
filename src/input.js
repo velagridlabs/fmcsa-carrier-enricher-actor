@@ -26,6 +26,11 @@ export const VALID_STATE_CODES = new Set((
     + 'AG BN BS CH CI CL CP CS DF DG EM GJ GR HG JA MX NA OA PU QE QI SI SL SO TA TB TL VC YU ZA'
 ).split(' '));
 
+export const DEFAULT_STATE_STORE_NAME = 'fmcsa-carrier-enricher-delta-state';
+/** Apify storage names: 3 to 63 letters, digits and hyphens, starting and ending with a letter or digit. */
+export const STATE_STORE_NAME_PATTERN = '^[a-zA-Z0-9][a-zA-Z0-9-]{1,61}[a-zA-Z0-9]$';
+const STATE_STORE_NAME_RE = new RegExp(STATE_STORE_NAME_PATTERN);
+
 export class InputError extends Error {
     constructor(message) {
         super(message);
@@ -120,6 +125,31 @@ export function validateStateFilter(raw) {
     return cleaned;
 }
 
+/** Strict: a mistyped deltaMode must not quietly turn into a fully billed run. */
+export function parseDeltaMode(raw) {
+    if (raw === undefined || raw === null) return false;
+    if (typeof raw !== 'boolean') throw new InputError('"deltaMode" must be true or false.');
+    return raw;
+}
+
+/**
+ * Name of the key-value store that keeps delta state between runs. It becomes a storage name on the platform, so
+ * anything outside the closed alphabet is rejected rather than rewritten.
+ */
+export function parseStateStoreName(raw) {
+    if (raw === undefined || raw === null || raw === '') return DEFAULT_STATE_STORE_NAME;
+    if (typeof raw !== 'string') throw new InputError('"stateStoreName" must be a string.');
+    const name = raw.trim();
+    if (!STATE_STORE_NAME_RE.test(name)) {
+        throw new InputError('"stateStoreName" must be 3-63 characters of letters, digits and hyphens, starting and ending '
+            + 'with a letter or digit.');
+    }
+    if (name.toLowerCase() === 'default') {
+        throw new InputError('"stateStoreName" must not be "default": the run\'s default store does not survive between runs.');
+    }
+    return name;
+}
+
 export function clampInt(value, min, max, fallback) {
     if (value === null || value === undefined || value === '') return fallback;
     const num = Number(value);
@@ -212,6 +242,9 @@ function textItems(text) {
 export function parseInput(rawInput) {
     const input = rawInput && typeof rawInput === 'object' ? rawInput : {};
     const stateFilter = validateStateFilter(input.stateFilter);
+    const deltaMode = parseDeltaMode(input.deltaMode);
+    // Validated even when delta mode is off, so a typo is caught before the first delta run.
+    const stateStoreName = parseStateStoreName(input.stateStoreName);
 
     const items = [];
     const seen = new Set();
@@ -274,6 +307,7 @@ export function parseInput(rawInput) {
             includeRevocations: input.includeRevocations !== false,
             includeCrashes: input.includeCrashes !== false,
             maxConcurrency: clampInt(input.maxConcurrency, 1, 10, 3),
+            ...(deltaMode ? { deltaMode, stateStoreName } : {}),
         },
     };
 }

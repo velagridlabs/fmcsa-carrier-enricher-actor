@@ -13,7 +13,12 @@ globalThis.fetch = async (input) => {
         // USDOT numbers starting with 9 do not exist.
         return json(dot && !dot.startsWith('9') ? [censusRow({ dot_number: dot, legal_name: `CARRIER ${dot}` })] : []);
     }
-    return json([]); // no insurance, revocations, crashes, OOS orders or authority rows on file
+    if (url.pathname.endsWith('/p2mt-9ige.json')) {
+        const ordered = (process.env.E2E_OOS ?? '').split(',').filter(Boolean);
+        return json(ordered.some((dot) => url.searchParams.get('$where').includes(`'${dot}'`))
+            ? [{ oos_date: '20261201', oos_reason: 'UNSAT/UNFIT', status: 'ACTIVE' }] : []);
+    }
+    return json([]); // no insurance, revocations, crashes or authority rows on file
 };
 
 // The platform raises these while a run is in progress: here, right after the third charge.

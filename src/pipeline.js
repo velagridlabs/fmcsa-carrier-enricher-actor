@@ -11,18 +11,24 @@
  *    kill at most one record is unconfirmed; the next run segment settles it against the dataset and the
  *    platform's charged count (settlePendingCarrier), so a resurrect never charges or writes a carrier twice
  *    and never leaves a delivered carrier unbilled.
+ *  - delta mode (T-048): an unchanged carrier is neither written nor charged. A changed one is written, then its new
+ *    state is saved, then it is charged. The state travels in `pending`, so the next segment can finish that step.
  */
 import { inputKey } from './input.js';
 import { baseRecord } from './enrich.js';
 import { settlePendingCommit } from './run_state.js';
+import { changeColumns, hasUnavailableChecks } from './delta.js';
 
 export const CHARGE_EVENT_NAME = 'carrier-enriched';
+/** Unchanged carriers only move RUN_STATE forward; a lost one is simply checked again, free of charge. */
+const UNCHANGED_PER_PERSIST = 25;
 
 export function initState(state) {
     const target = state && typeof state === 'object' ? state : {};
     target.processedKeys ??= {};
     target.counters ??= {};
-    for (const name of ['pushed', 'ok', 'notFound', 'errors', 'upstreamErrors', 'charged', 'duplicatesSkipped']) {
+    for (const name of ['pushed', 'ok', 'notFound', 'errors', 'upstreamErrors', 'charged', 'duplicatesSkipped',
+        'deltaNew', 'deltaUpdated', 'deltaSkippedUnchanged', 'deltaIncompleteChecks']) {
         target.counters[name] ??= 0;
     }
     target.pending ??= null;
@@ -37,15 +43,16 @@ export function deliveredCarrierKeys(datasetItems) {
 /**
  * Settle the carrier that was between "announced" and "charge confirmed" when the previous run segment died.
  * reconcileState() has already marked it processed if its row reached the dataset; here it is billed exactly
- * once (see settlePendingCommit).
+ * once (see settlePendingCommit). In delta mode its state is saved first, exactly as in a live commit.
  */
 export async function settlePendingCarrier({
-    state, deliveredKeys, isPpe, charge, platformChargedCount, persist, logger,
+    state, deliveredKeys, isPpe, charge, platformChargedCount, persist, logger, delta = null,
 }) {
     initState(state);
     const { pending } = state;
     if (!pending) return { outcome: 'none', chargedCount: 0, eventChargeLimitReached: false };
     const landed = pending.keys.filter((key) => deliveredKeys.has(key));
+    if (delta && landed.length && pending.deltaEntry) await delta.saveRecovered(pending.deltaEntry);
     const result = await settlePendingCommit({
         pending,
         landedCount: landed.length,
@@ -78,13 +85,15 @@ export function recordKeys(record, key) {
 /** Re-apply rows already in the dataset (written after the last RUN_STATE save). */
 export function reconcileState(state, datasetItems, stateFilter) {
     initState(state);
-    const counts = { ok: 0, notFound: 0, errors: 0 };
+    const counts = { ok: 0, notFound: 0, errors: 0, deltaNew: 0, deltaUpdated: 0 };
     for (const record of datasetItems) {
         const key = inputKey(record.inputType, record.inputValue, stateFilter);
         for (const processed of recordKeys(record, key)) state.processedKeys[processed] = record.status;
         if (record.status === 'ok') counts.ok += 1;
         else if (record.status === 'not_found') counts.notFound += 1;
         else counts.errors += 1;
+        if (record.changeType === 'new') counts.deltaNew += 1;
+        else if (record.changeType === 'updated') counts.deltaUpdated += 1;
     }
     const { counters } = state;
     counters.pushed = Math.max(counters.pushed, datasetItems.length);
@@ -115,6 +124,7 @@ export async function runPipeline({
     control = null,
     track = (promise) => promise,
     idempotencyKeyFor = null,
+    delta = null,
     logger = { info: () => {}, warning: () => {} },
 }) {
     initState(state);
@@ -132,7 +142,14 @@ export async function runPipeline({
     const stopped = () => chargeLimitReached || itemLimitReached || fatalError !== null || Boolean(control?.stopped);
     const done = (key) => Object.hasOwn(processedKeys, key);
 
-    const commit = (record, key, { upstream = false } = {}) => commitLock(() => track((async () => {
+    /** "No change" must not read as "all checks passed" when a source was down, so these carriers are counted. */
+    const noteIncompleteChecks = (record) => {
+        if (!hasUnavailableChecks(record)) return;
+        counters.deltaIncompleteChecks += 1;
+        logger.warning(`USDOT ${record.dotNumber}: some FMCSA checks did not answer; their saved values are kept for the next run.`);
+    };
+
+    const commit = (record, key, { upstream = false, verdict = null } = {}) => commitLock(() => track((async () => {
         if (fatalError) return;
         const keys = recordKeys(record, key);
         if (record.status === 'ok' && done(`carrier:${record.dotNumber}`)) {
@@ -155,14 +172,19 @@ export async function runPipeline({
         }
 
         const idempotencyKey = idempotencyKeyFor ? idempotencyKeyFor(record.dotNumber) : undefined;
-        if (billable && isPpe) {
+        if (billable && (isPpe || delta)) {
             // Write-ahead: announce the carrier durably before writing it. A failure here is fatal with nothing
             // written or charged.
-            state.pending = { keys: [`carrier:${record.dotNumber}`], idempotencyKey, dotNumber: record.dotNumber };
+            state.pending = {
+                keys: [`carrier:${record.dotNumber}`],
+                idempotencyKey,
+                dotNumber: record.dotNumber,
+                ...(delta ? { deltaEntry: verdict.entry } : {}),
+            };
             await persist(state);
         }
         try {
-            await pushData(record);
+            await pushData(delta ? { ...changeColumns(verdict ?? {}), ...record } : record);
         } catch (err) {
             // Set synchronously, so a commit already queued behind this one cannot run.
             fatalError ??= err;
@@ -177,6 +199,20 @@ export async function runPipeline({
             if (upstream) counters.upstreamErrors += 1;
         } else {
             counters.ok += 1;
+            if (delta) {
+                counters[verdict.changeType === 'new' ? 'deltaNew' : 'deltaUpdated'] += 1;
+                noteIncompleteChecks(record);
+                try {
+                    // Before the charge: a carrier is never billed while a later run could still see it as changed.
+                    await delta.save(verdict.entry);
+                } catch (err) {
+                    // Delivered but neither saved nor charged. It stays pending, so a resurrect does both.
+                    fatalError ??= err;
+                    await persistSafe();
+                    throw err;
+                }
+                if (!isPpe) state.pending = null;
+            }
             if (isPpe) {
                 let result;
                 try {
@@ -200,6 +236,24 @@ export async function runPipeline({
         // Immediately after every charge, never only on the periodic persistState event.
         await persistSafe();
     })()));
+
+    /** Delta mode: nothing tracked changed, so the carrier is neither written nor charged. */
+    async function skipUnchanged(record, key, verdict) {
+        if (done(`carrier:${record.dotNumber}`)) {
+            counters.duplicatesSkipped += 1;
+            return;
+        }
+        for (const processed of recordKeys(record, key)) processedKeys[processed] = 'unchanged';
+        counters.deltaSkippedUnchanged += 1;
+        noteIncompleteChecks(record);
+        if (verdict.entryChanged) {
+            // Only the baseline moved (for example, old crashes left the window). Losing this save is harmless.
+            await delta.save(verdict.entry).catch((err) => {
+                logger.warning(`Could not update the saved state of USDOT ${record.dotNumber}: ${err?.message ?? err}`);
+            });
+        }
+        if (counters.deltaSkippedUnchanged % UNCHANGED_PER_PERSIST === 0) await persistSafe();
+    }
 
     async function processItem(item) {
         if (item.error) {
@@ -227,7 +281,7 @@ export async function runPipeline({
             const dot = String(match.row.dot_number).replace(/^0+/, '');
             if (done(`carrier:${dot}`)) {
                 counters.duplicatesSkipped += 1;
-                logger.info(`USDOT ${dot} (${item.type} "${item.inputValue}") is already in the results; not repeated or billed.`);
+                logger.info(`USDOT ${dot} (${item.type} "${item.inputValue}") ${processedKeys[`carrier:${dot}`] === 'unchanged' ? 'was already checked and is unchanged' : 'is already in the results'}; not repeated or billed.`);
                 continue;
             }
             if (done(`failed:${item.key}:${dot}`)) continue;
@@ -246,7 +300,15 @@ export async function runPipeline({
                     dotNumber: dot,
                 };
             }
-            await commit(record, item.key, { upstream: record.status === 'error' });
+            let verdict = null;
+            if (delta && record.status === 'ok') {
+                verdict = await delta.classify(record);
+                if (verdict.changeType === 'unchanged') {
+                    await skipUnchanged(record, item.key, verdict);
+                    continue;
+                }
+            }
+            await commit(record, item.key, { upstream: record.status === 'error', verdict });
         }
         // Only a fully walked search is complete; DOT and MC keys are set by their record.
         if (!stopped()) processedKeys[item.key] ??= 'done';

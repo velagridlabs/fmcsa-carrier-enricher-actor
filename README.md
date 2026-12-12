@@ -6,13 +6,15 @@
 
 Each carrier comes back as one audit-ready structured record: FMCSA census profile, federal out-of-service orders, operating-authority status and grant date, BIPD insurance filings, operating authority suspension notices, 24-month crash history, and an explainable **0–100 double-brokering risk score** where every point is documented. Grounded in authoritative U.S. DOT / FMCSA federal compliance records with zero LLM hallucinations — connect in 30 seconds for bulk batches, scheduled carrier-list re-checks, webhooks, n8n/Make, or AI agents over MCP without maintaining multi-dataset joins or rate-limit handling yourself.
 
+**Monitoring a carrier list?** Turn on [`deltaMode`](#delta-mode-only-what-changed-since-the-last-run): scheduled runs deliver and bill only carriers that are new or whose compliance state changed, each with the previous and current value. Unchanged carriers cost $0.
+
 ---
 
 ## Use cases
 
 - **Freight brokers and 3PLs:** screen a carrier list before tendering loads; catch carriers under a federal out-of-service order or without active operating authority, flag operating authority granted or USDOT numbers registered in the last 90 days ([how it is dated](#new-authority-detection)), motor carriers with zero trucks, and recent suspension notices.
 - **Factoring and cargo insurance:** enrich a portfolio of USDOT numbers with fleet size, filings and crash counts.
-- **Compliance teams:** re-run your approved-carrier list on a schedule and review score changes.
+- **Compliance and carrier monitoring:** run your approved-carrier list on a schedule with `deltaMode` and send only the changes (an out-of-service order, a cancelled BIPD policy, lost authority) to your TMS, Slack or n8n workflow.
 - **Sales and lead generation:** find carriers by name and state with registered phone, email and fleet size.
 - **AI agents:** give an assistant a "check this carrier" tool through MCP.
 
@@ -40,10 +42,12 @@ Provide at least one of `dotNumbers`, `mcNumbers`, `usdotsText` or `searchQuerie
 | `searchQueries` | string[] | | Legal or DBA name **prefix**, 2–80 characters. Active USDOT registrations first, then the closest name matches. **Every returned `ok` match is billed**, see [pricing](#pay-per-event-pricing). |
 | `stateFilter` | string | | 2-letter US/CA/MX code. Applies to name searches only. |
 | `maxResultsPerQuery` | integer 1–50 | `10` | Most carriers one name search can return, and bill. |
-| `maxItems` | integer 1–5000 | `200` | Cap on records written, including free ones. |
+| `maxItems` | integer 1–5000 | `200` | Cap on records written, including free ones. Unchanged carriers skipped in delta mode do not count. |
 | `includeInsurance` | boolean | `true` | Insurance filings. |
 | `includeRevocations` | boolean | `true` | Suspension and revocation notices. |
 | `includeCrashes` | boolean | `true` | 24-month crash history. |
+| `deltaMode` | boolean | `false` | Deliver and bill only carriers that are new to the state store or changed since they were last delivered. See [Delta mode](#delta-mode-only-what-changed-since-the-last-run). |
+| `stateStoreName` | string (3–63) | `fmcsa-carrier-enricher-delta-state` | Named key-value store in your account that keeps delta state between runs. Letters, digits and hyphens; must start and end with a letter or digit. |
 | `maxConcurrency` | integer 1–10 | `3` | Inputs processed in parallel. |
 | `socrataAppToken` | secret string | | Optional data.transportation.gov app token. |
 
@@ -171,6 +175,82 @@ A BMC-35 is a notice of cancellation: its effective date is the date coverage **
 
 ---
 
+## Delta mode: only what changed since the last run
+
+Turn on `deltaMode` and schedule the Actor (daily or weekly) with your carrier list:
+
+```json
+{
+  "dotNumbers": ["264184", "53467"],
+  "deltaMode": true,
+  "stateStoreName": "approved-carriers",
+  "maxItems": 1000
+}
+```
+
+The first run delivers every carrier. Each later run checks every carrier again, compares it with the state saved under the same `stateStoreName`, and delivers only:
+
+| `changeType` | Meaning | Billed |
+| --- | --- | --- |
+| `new` | The carrier was never delivered through this state store. | yes |
+| `updated` | At least one tracked field changed since it was last delivered. | yes |
+| (skipped) | Nothing tracked changed. Counted in `OUTPUT.deltaSkippedUnchanged`. | **$0** |
+
+**Tracked fields**
+
+| Field | Counts as a change when |
+| --- | --- |
+| `operatingStatus` | It differs, e.g. `ACTIVE` to `AUTHORITY_INACTIVE`. |
+| `riskLevel` | The level differs. A score move inside one level does not count. |
+| `outOfService.inEffect`, `outOfService.activeOrderCount` | A federal out-of-service order was added or rescinded. |
+| `outOfService.rescindedOrderCount` | It rises: an order was issued and rescinded, or replaced, between two runs. |
+| `insurance.bipdStatus` | It differs: `active`, `cancellation_pending`, `cancelled`, `not_yet_effective`, `unfiled`. |
+| `crashes.count`, `crashes.recent.0.reportDate` | The 24-month count rises, or the latest crash is newer. A falling count is old crashes leaving the window, not a change. |
+
+An `updated` record is the full carrier record plus what changed:
+
+```json
+{
+  "changeType": "updated",
+  "changedFields": ["operatingStatus", "riskLevel", "outOfService.inEffect", "outOfService.activeOrderCount"],
+  "changes": [
+    { "field": "operatingStatus", "label": "Operating status", "previousValue": "ACTIVE", "currentValue": "OUT_OF_SERVICE" },
+    { "field": "riskLevel", "label": "Risk level", "previousValue": "LOW", "currentValue": "CRITICAL" },
+    { "field": "outOfService.inEffect", "label": "Federal out-of-service order in effect", "previousValue": false, "currentValue": true },
+    { "field": "outOfService.activeOrderCount", "label": "Out-of-service orders in effect", "previousValue": 0, "currentValue": 1 }
+  ],
+  "changeSummary": "Operating status: ACTIVE -> OUT_OF_SERVICE; Risk level: LOW -> CRITICAL; Federal out-of-service order in effect: no -> yes; Out-of-service orders in effect: 0 -> 1",
+  "dotNumber": "264184"
+}
+```
+
+Good to know:
+
+- **An FMCSA outage is not a change.** If a source does not answer, its saved value is kept and compared again next run. A change confirmed by a source that did answer is still delivered. `OUTPUT.delta.incompleteCheckCount` counts carriers with a check that did not answer: for them, "no change" means "no change seen".
+- If a check was missing when a carrier was first delivered, its first answer is saved free of charge, and delivered only if it shows a problem (an order in effect, BIPD not in force or about to end, a worse operating status or risk level).
+- **One state store per list.** Two lists, or two clients, need two names, and the name must not belong to another store in your account. Do not run two delta runs on one store at the same time. To start over, use a new name or delete the store.
+- **Set `maxItems` to at least the size of your list.** A carrier not reached because of `maxItems` or your maximum total charge is picked up by a later run.
+- **Large fleets** report crashes often, so expect them in many runs. Set `includeCrashes` to `false` if crashes do not matter to you. Keep the `include…` options the same between runs: switching a check on can raise a risk level, which is delivered.
+- Numbers that match no carrier still return a free `not_found` row in every run, with `changeType: null`.
+- **Crash-safe.** A carrier's new state is saved after its record is in your dataset and before it is charged. A run that is killed, whether you resurrect it or the next scheduled run takes over, does not lose a change and does not charge the same change twice.
+- `OUTPUT.delta` reports `enabled`, `stateStoreName`, `firstRun`, `newCount`, `updatedCount`, `skippedUnchangedCount` and `incompleteCheckCount`.
+
+---
+
+## Dataset views
+
+| View | Use it for | Rows to keep |
+| --- | --- | --- |
+| `overview` | One summary row per carrier | all |
+| `out_of_service` | Federal out-of-service orders, dates and reasons | `outOfService.inEffect` is `true` |
+| `high_risk` | Risk level, score and the flags behind it | `riskLevel` is `HIGH` or `CRITICAL` |
+| `insurance_gaps` | BIPD status, cancellation date, coverage, insurers | `insurance.bipdStatus` is `cancelled`, `cancellation_pending` or `not_yet_effective` |
+| `delta_changes` | Change type, summary and previous/current values of `deltaMode` runs | all |
+
+A view chooses and orders columns; it does not remove rows, so filter on the field in the last column. Fetch one directly: `https://api.apify.com/v2/datasets/<datasetId>/items?view=out_of_service`.
+
+---
+
 ## Risk score
 
 Points are added up and clamped to 0–100: **LOW** 0–24, **MODERATE** 25–44, **HIGH** 45–69, **CRITICAL** 70+.
@@ -225,6 +305,7 @@ A dataset that is unavailable or skipped never adds points. The registration-dat
 | `carrier-enriched` | **$0.004 per carrier** ($4 per 1,000) | A carrier record is delivered with `status: "ok"`. |
 
 - **Name searches bill per match.** Each carrier a search returns with `status: "ok"` is one `carrier-enriched` event, up to `maxResultsPerQuery` per query (default 10, so at most $0.04 per query). Lower it for broad names, or use `dotNumbers` / `mcNumbers` when you know the carrier. A carrier already delivered in the same run is not billed again.
+- **$0 for unchanged carriers in delta mode.** With [`deltaMode`](#delta-mode-only-what-changed-since-the-last-run), a carrier that has not changed is neither delivered nor charged. Example: a 500-carrier list costs $2.00 on the first run; a later run in which 12 carriers changed costs $0.048. Without `deltaMode`, every run bills every carrier it delivers.
 - **$0 for not-found, invalid input and failed lookups.** If every requested supplemental source fails for a carrier, the record is returned as `error` and not charged.
 - If only some supplemental sources fail, the record is delivered as `ok` (charged), with the missing section marked `unavailable`.
 - Set a maximum total charge on the run; the Actor stops cleanly when it is reached.
@@ -249,6 +330,8 @@ Connect through the [Apify MCP server](https://mcp.apify.com) from Claude, Curso
 ```
 
 Example prompt: *"Check MC-138328 and USDOT 264184. Which has the higher double-brokering risk, and why?"*
+
+For monitoring: *"Run my approved-carrier list in delta mode with state store approved-carriers and tell me what changed since last time."* The agent can set `deltaMode` and `stateStoreName` itself and read `changeSummary` from the results.
 
 ---
 

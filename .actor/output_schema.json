@@ -2,7 +2,7 @@
   "$schema": "https://apify.com/schemas/v1/output.ide.json",
   "actorOutputSchemaVersion": 1,
   "title": "FMCSA Carrier, Insurance & Risk Bulk Enricher Output",
-  "description": "Enriched US motor carrier profiles with federal out-of-service orders, operating-authority status, insurance filings, suspension notices, 24-month crash stats, and 0-100 double-brokering risk scores in the default dataset, plus a JSON run summary in the default key-value store.",
+  "description": "Enriched US motor carrier profiles with federal out-of-service orders, operating-authority status, insurance filings, suspension notices, 24-month crash stats, and 0-100 double-brokering risk scores in the default dataset, with optional delta change tracking, plus a JSON run summary in the default key-value store.",
   "properties": {
     "overview": {
       "type": "string",
@@ -10,10 +10,34 @@
       "description": "Default dataset items containing one normalized record per carrier (census profile, operating status, federal out-of-service orders forced to CRITICAL while in effect, operating-authority status, BIPD insurance with activeBipd true/false/null and BMC-35 cancellations read as cancelled coverage, authority revocations, 24-month crashes, and explainable 0-100 risk score).",
       "template": "{{links.apiDefaultDatasetUrl}}/items?view=overview"
     },
+    "outOfService": {
+      "type": "string",
+      "title": "Out-of-Service Orders",
+      "description": "Out-of-service view: whether a federal order is in effect, its date and reason, and rescinded orders, for every delivered carrier. Filter on outOfService.inEffect = true.",
+      "template": "{{links.apiDefaultDatasetUrl}}/items?view=out_of_service"
+    },
+    "highRisk": {
+      "type": "string",
+      "title": "High Risk Carriers",
+      "description": "High-risk view: risk level, score and the flags behind it, for every delivered carrier. Filter on riskLevel HIGH or CRITICAL.",
+      "template": "{{links.apiDefaultDatasetUrl}}/items?view=high_risk"
+    },
+    "insuranceGaps": {
+      "type": "string",
+      "title": "Insurance Gaps",
+      "description": "Insurance view: BIPD status, cancellation date, coverage and insurers, for every delivered carrier. Filter on insurance.bipdStatus cancelled, cancellation_pending or not_yet_effective.",
+      "template": "{{links.apiDefaultDatasetUrl}}/items?view=insurance_gaps"
+    },
+    "deltaChanges": {
+      "type": "string",
+      "title": "Delta Changes (new and changed carriers)",
+      "description": "Delta view for deltaMode runs: change type, a one-line summary, and the previous and current value of every changed field. Only new or changed carriers are delivered.",
+      "template": "{{links.apiDefaultDatasetUrl}}/items?view=delta_changes"
+    },
     "summary": {
       "type": "string",
       "title": "Run Summary",
-      "description": "JSON summary of the Actor run stored under OUTPUT in the default key-value store, cumulative across resurrected run segments and also written on abort, migration and timeout: status, total inputs, enriched/not-found/error counts, charged events (exact carrier-enriched count), budget status, run segments and elapsed time.",
+      "description": "JSON summary of the Actor run stored under OUTPUT in the default key-value store, cumulative across resurrected run segments and also written on abort, migration and timeout: status, total inputs, enriched/not-found/error counts, delta counts in deltaMode (new, updated, unchanged skipped at $0, checks that did not answer), charged events (exact carrier-enriched count), budget status, run segments and elapsed time.",
       "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/OUTPUT"
     }
   }

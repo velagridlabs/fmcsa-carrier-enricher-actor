@@ -4,6 +4,7 @@ import { Actor, log } from 'apify';
 import { parseInput } from './input.js';
 import { createSocrataClient } from './socrata.js';
 import { enrichCarrier, resolveInput } from './enrich.js';
+import { DeltaStateError, createDeltaTracker } from './delta.js';
 import {
     CHARGE_EVENT_NAME, deliveredCarrierKeys, initState, reconcileState, runPipeline, settlePendingCarrier,
 } from './pipeline.js';
@@ -25,6 +26,7 @@ export const idempotencyKeyFactory = (runId) => (dotNumber) => `${runId}-${CHARG
  */
 export function buildSummary({
     state, inputs, duplicates, flags = {}, isPpe, chargingManager, startedAt, now = Date.now, status = 'succeeded',
+    delta = null,
 }) {
     const { counters } = state;
     return {
@@ -41,6 +43,18 @@ export function buildSummary({
         upstreamErrors: counters.upstreamErrors,
         charged: isPpe ? chargingManager.getChargedEventCount(CHARGE_EVENT_NAME) : 0,
         duplicatesSkipped: counters.duplicatesSkipped,
+        ...(delta ? {
+            deltaSkippedUnchanged: counters.deltaSkippedUnchanged,
+            delta: {
+                enabled: true,
+                stateStoreName: delta.stateStoreName,
+                firstRun: delta.firstRun,
+                newCount: counters.deltaNew,
+                updatedCount: counters.deltaUpdated,
+                skippedUnchangedCount: counters.deltaSkippedUnchanged,
+                incompleteCheckCount: counters.deltaIncompleteChecks,
+            },
+        } : {}),
         chargeLimitReached: flags.chargeLimitReached ?? false,
         itemLimitReached: flags.itemLimitReached ?? false,
         awaitingChargeConfirmation: state.pending ? 1 : 0,
@@ -58,7 +72,7 @@ async function loadAllDatasetItems() {
         const page = await dataset.getData({
             offset: items.length,
             limit: 1000,
-            fields: ['inputType', 'inputValue', 'status', 'dotNumber'],
+            fields: ['inputType', 'inputValue', 'status', 'dotNumber', 'changeType'],
         });
         items.push(...page.items);
         if (page.items.length < 1000) return items;
@@ -80,6 +94,7 @@ export async function executeRun({
     enrich,
     getValue,
     setValue,
+    openStateStore = null,
     loadDeliveredItems,
     pushData,
     charge,
@@ -105,6 +120,7 @@ export async function executeRun({
     const control = createRunControl();
     let totals = null;
     let status = 'running';
+    const deltaInfo = options.deltaMode ? { stateStoreName: options.stateStoreName, firstRun: state.deltaFirstRun ?? null } : null;
     const statePersister = createSerialPersister({
         write: (snapshot) => setValue(STATE_KEY, snapshot),
         snapshot: () => state,
@@ -121,6 +137,7 @@ export async function executeRun({
         startedAt,
         now,
         status: control.stopReason ?? status,
+        delta: deltaInfo,
     });
     const summaryPersister = createSerialPersister({
         write: (snapshot) => setValue(SUMMARY_KEY, snapshot),
@@ -161,6 +178,18 @@ export async function executeRun({
     try {
         // Record this segment before anything else can happen in it.
         await statePersister.flush();
+        let delta = null;
+        if (options.deltaMode) {
+            const storeName = options.stateStoreName;
+            delta = await openStateStore(storeName).then(
+                (store) => createDeltaTracker({ store, storeName, runId, now }),
+                (err) => { throw new DeltaStateError(`State store "${storeName}" could not be opened (${err?.message ?? err}).`); },
+            );
+            const { firstRun } = await delta.open();
+            // Kept in RUN_STATE: a resurrected first run is still the first run.
+            state.deltaFirstRun ??= firstRun;
+            deltaInfo.firstRun = state.deltaFirstRun;
+        }
         await settlePendingCarrier({
             state,
             deliveredKeys: deliveredCarrierKeys(deliveredItems),
@@ -169,6 +198,7 @@ export async function executeRun({
             platformChargedCount,
             persist: statePersister.flush,
             logger,
+            delta,
         });
         await summaryPersister.flushSafe();
         logger.info('Starting FMCSA Carrier, Insurance & Risk Bulk Enricher (VelaGrid Labs)', {
@@ -194,6 +224,7 @@ export async function executeRun({
             control,
             track: (promise) => control.track(promise),
             idempotencyKeyFor: idempotencyKeyFactory(runId),
+            delta,
             logger,
         });
         status = 'succeeded';
@@ -242,6 +273,7 @@ export async function main() {
         enrich: (item, match) => enrichCarrier(item, match, { client, options }),
         getValue: (key) => Actor.getValue(key),
         setValue: (key, value) => Actor.setValue(key, value),
+        openStateStore: (name) => Actor.openKeyValueStore(name),
         loadDeliveredItems: loadAllDatasetItems,
         pushData: (record) => Actor.pushData(record),
         charge: ({ eventName, count, idempotencyKey }) => Actor.charge({
@@ -259,23 +291,37 @@ export async function main() {
         timeoutAt: env.timeoutAt ?? null,
         logger: log,
     });
-    let { summary, stopReason } = await runSegment();
-    while (stopReason === 'migrating') {
-        // Never report a migrated run as finished: on the platform the SDK's Actor.reboot() replaces this
-        // container (RUN_STATE and OUTPUT are already saved). If it is still alive after the wait, or when
-        // running locally, where reboot is a no-op, resume here as a new segment.
-        if (Actor.isAtHome()) await new Promise((r) => { setTimeout(r, MIGRATION_WAIT_MS); });
-        log.info('Resuming after the migration event.');
+    let summary;
+    let stopReason;
+    try {
         ({ summary, stopReason } = await runSegment());
+        while (stopReason === 'migrating') {
+            // Never report a migrated run as finished: on the platform the SDK's Actor.reboot() replaces this
+            // container (RUN_STATE and OUTPUT are already saved). If it is still alive after the wait, or when
+            // running locally, where reboot is a no-op, resume here as a new segment.
+            if (Actor.isAtHome()) await new Promise((r) => { setTimeout(r, MIGRATION_WAIT_MS); });
+            log.info('Resuming after the migration event.');
+            ({ summary, stopReason } = await runSegment());
+        }
+    } catch (err) {
+        if (!(err instanceof DeltaStateError)) throw err;
+        await Actor.fail(`${err.message} Use another stateStoreName, or delete that record or store to start over. `
+            + 'Carriers whose saved state could not be read were not delivered or charged.');
+        return;
     }
     log.info('Run finished', summary);
 
-    if (summary.ok === 0 && summary.notFound === 0 && summary.upstreamErrors > 0) {
+    if (summary.ok === 0 && summary.notFound === 0 && summary.upstreamErrors > 0 && !summary.deltaSkippedUnchanged) {
         await Actor.fail('FMCSA data service was unavailable for every lookup. Nothing was charged.');
         return;
     }
 
-    const message = `${summary.ok} carriers enriched, ${summary.notFound} not found, ${summary.errors} errors`
+    const { delta } = summary;
+    const delivered = delta
+        ? `${delta.newCount} new and ${delta.updatedCount} changed carriers delivered, ${delta.skippedUnchangedCount} unchanged skipped at $0`
+            + `${delta.incompleteCheckCount ? ` (${delta.incompleteCheckCount} carriers had checks that did not answer)` : ''}`
+        : `${summary.ok} carriers enriched`;
+    const message = `${delivered}, ${summary.notFound} not found, ${summary.errors} errors`
         + `${summary.chargeLimitReached ? ' (stopped at your maximum total charge)' : ''}`
         + `${summary.itemLimitReached ? ' (stopped at maxItems)' : ''}`
         + `${stopReason === 'timeout' ? ' (stopped before the run timeout; resurrect the run to continue)' : ''}.`;
