@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { enrichCarrier } from '../src/enrich.js';
 import { TRACKED_FIELDS, changeColumns, classifyCarrier } from '../src/delta.js';
 import { DEFAULT_STATE_STORE_NAME, STATE_STORE_NAME_PATTERN } from '../src/input.js';
-import { censusRow, fakeClient, insuranceRow } from './helpers.js';
+import { DELTA_COLUMNS, censusRow, fakeClient, insuranceRow } from './helpers.js';
 
 const json = (path) => JSON.parse(fs.readFileSync(new URL(`../${path}`, import.meta.url), 'utf8'));
 const { views, fields } = json('.actor/dataset_schema.json');
@@ -48,9 +48,10 @@ test('the five views exist and every column is a real, flattened and labelled ou
     assert.deepEqual(lead('delta_changes', 2), ['changeType', 'changeSummary']);
 });
 
-test('every field of a delta row is declared in the dataset schema, and every tracked field is documented', async () => {
+test('a delta row has exactly the fields declared in the dataset schema, and every tracked field is documented', async () => {
     const row = await deltaRow();
-    for (const name of Object.keys(row)) assert.ok(Object.hasOwn(fields.properties, name), name);
+    assert.deepEqual(Object.keys(row).sort(), Object.keys(fields.properties).sort());
+    assert.deepEqual(Object.keys(await enriched()).filter((name) => DELTA_COLUMNS.includes(name)), [], 'absent without delta mode');
     for (const field of TRACKED_FIELDS) assert.ok(fields.properties.changedFields.description.includes(field), field);
     assert.deepEqual(fields.properties.changeType.enum, ['new', 'updated', null]);
 });

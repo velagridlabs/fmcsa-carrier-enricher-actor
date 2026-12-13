@@ -23,7 +23,7 @@ import { CHARGE_EVENT_NAME, runPipeline } from '../src/pipeline.js';
 import { authorityByDot, outOfServiceByDot } from '../src/queries.js';
 import { evaluateRisk, OOS_MIN_SCORE } from '../src/risk.js';
 import { buildUrl, UpstreamError } from '../src/socrata.js';
-import { ASOF, censusRow, fakeClient, insuranceRow } from './helpers.js';
+import { DELTA_COLUMNS, ASOF, censusRow, fakeClient, insuranceRow } from './helpers.js';
 
 const schema = JSON.parse(fs.readFileSync(new URL('../.actor/dataset_schema.json', import.meta.url)));
 
@@ -222,7 +222,7 @@ const handlers = {
 };
 
 function assertMatchesSchema(record) {
-    const { properties } = schema.fields;
+    const properties = Object.fromEntries(Object.entries(schema.fields.properties).filter(([name]) => !DELTA_COLUMNS.includes(name)));
     assert.deepEqual(Object.keys(record).sort(), Object.keys(properties).sort());
     for (const [name, rule] of Object.entries(properties)) {
         const value = record[name];

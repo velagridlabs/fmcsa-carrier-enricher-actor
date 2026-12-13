@@ -50,3 +50,6 @@ export function fakeClient(handlers = {}) {
         },
     };
 }
+
+/** Declared in the dataset schema, but written only when deltaMode is on. */
+export const DELTA_COLUMNS = ['changeType', 'changedFields', 'changes', 'changeSummary'];
