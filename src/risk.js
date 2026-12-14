@@ -58,6 +58,54 @@ export function isMotorCarrier(record, authority) {
     return !codes.length || codes.some((c) => !NON_CARRIER_ENTITY_CODES.has(c));
 }
 
+const MONTH_NAMES = ['', 'January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September',
+    'October', 'November', 'December'];
+const monthEnd = (year, month) => new Date(Date.UTC(year, month, 0));
+const dayStart = (date) => Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+
+/**
+ * The 49 CFR 390.19(b) biennial MCS-150 update schedule of a USDOT number (shared with CarrierShield, T-067).
+ * Due by the last day of a month set by the last digit (1 = January ... 9 = September, 0 = October), in
+ * odd-numbered years when the next-to-last digit is odd, even-numbered years when it is even (a one-digit USDOT
+ * number counts as even). Any filing after the previous due date satisfies a due date. Dates are UTC days.
+ * @returns {{ filingMonth: number, monthName: string, oddYears: boolean, lastDeadline: Date, nextDeadline: Date,
+ *   cycleStart: Date } | null} null without a USDOT number.
+ */
+export function mcs150Schedule(dotNumber, asOf) {
+    const digits = String(dotNumber ?? '').replace(/[^0-9]/g, '').replace(/^0+/, '');
+    if (!digits) return null;
+    const last = Number(digits.at(-1));
+    const month = last === 0 ? 10 : last;
+    const oddYears = digits.length >= 2 && Number(digits.at(-2)) % 2 === 1;
+    const today = dayStart(asOf);
+    let year = (asOf.getUTCFullYear() % 2 === 1) === oddYears ? asOf.getUTCFullYear() : asOf.getUTCFullYear() - 1;
+    let lastDeadline;
+    let nextDeadline;
+    const due = monthEnd(year, month);
+    if (due.getTime() >= today) {
+        // Still inside (or before) this cycle's due month: not due yet.
+        nextDeadline = due;
+        year -= 2;
+        lastDeadline = monthEnd(year, month);
+    } else {
+        lastDeadline = due;
+        nextDeadline = monthEnd(year + 2, month);
+    }
+    const cycleStart = new Date(monthEnd(year - 2, month).getTime() + 86_400_000);
+    return { filingMonth: month, monthName: MONTH_NAMES[month], oddYears, lastDeadline, nextDeadline, cycleStart };
+}
+
+/**
+ * The schedule when the latest passed due date went without a filing, else null. Conservative: an unknown USDOT
+ * number or filing date, a filing dated after asOf, or a registration added after that due date is never overdue.
+ */
+export function mcs150Overdue(dotNumber, lastFiling, asOf, { added = null } = {}) {
+    const schedule = mcs150Schedule(dotNumber, asOf);
+    if (!schedule || !lastFiling || lastFiling.getTime() > dayStart(asOf)) return null;
+    if (added && added.getTime() > schedule.lastDeadline.getTime()) return null;
+    return lastFiling.getTime() < schedule.cycleStart.getTime() ? schedule : null;
+}
+
 const NEW_AUTHORITY_DAYS = 90;
 const YOUNG_AUTHORITY_DAYS = 180;
 
@@ -142,9 +190,14 @@ function censusRules(record, { authority, authorityHistory }, asOf, add) {
     if (!mcs150) {
         add('MISSING_MCS150', 'moderate', 12, 'Missing MCS-150 Biennial Filing Date',
             'No MCS-150 update date is recorded in FMCSA census data.');
-    } else if (daysBetween(mcs150, asOf) > 730) {
-        add('OVERDUE_MCS150', 'high', 18, 'Overdue MCS-150 Filing (> 24 Months)',
-            `Last MCS-150 update was ${iso(mcs150)}.`);
+    } else {
+        const overdue = mcs150Overdue(record.dot_number, mcs150, asOf, { added: parseFmcsaDate(record.add_date) });
+        if (overdue) {
+            add('OVERDUE_MCS150', 'high', 18, 'Overdue MCS-150 Biennial Update',
+                `Last MCS-150 update was ${iso(mcs150)}. Under 49 CFR 390.19(b) this USDOT number updates by the end of `
+                + `${overdue.monthName} in ${overdue.oddYears ? 'odd' : 'even'}-numbered years; no update is on record `
+                + `for the ${iso(overdue.lastDeadline)} due date.`);
+        }
     }
 
     const email = cleanStr(record.email_address)?.toLowerCase() ?? '';

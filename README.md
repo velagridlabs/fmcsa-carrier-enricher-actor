@@ -118,7 +118,7 @@ Abridged example from a live run (contact email replaced):
   "riskScore": 4,
   "riskLevel": "LOW",
   "riskFlags": [
-    { "code": "OVERDUE_MCS150", "severity": "high", "points": 18, "label": "Overdue MCS-150 Filing (> 24 Months)", "detail": "Last MCS-150 update was 2024-07-23." }
+    { "code": "OVERDUE_MCS150", "severity": "high", "points": 18, "label": "Overdue MCS-150 Biennial Update", "detail": "Last MCS-150 update was 2024-07-23. Under 49 CFR 390.19(b) this USDOT number updates by the end of July in even-numbered years; no update is on record for the 2026-07-31 due date." }
   ],
   "enrichmentWarnings": [],
   "carrierShieldUrl": "https://carriershield.velagridlabs.com/carrier/53467",
@@ -265,7 +265,7 @@ Points are added up and clamped to 0–100: **LOW** 0–24, **MODERATE** 25–44
 | Operating authority granted or USDOT registered in the last 90 days / less than 180 days ago; the younger date counts, once | +25 / +12 |
 | Active motor carrier with 0 power units, including carriers that also hold broker authority. Not applied to broker-only or other non-carrier entities (see below) | +25 |
 | More than 4 drivers per power unit | +15 |
-| MCS-150 older than 24 months / missing | +18 / +12 |
+| MCS-150 overdue under 49 CFR 390.19(b): the due month (last USDOT digit, 0 = October; odd or even years from the next-to-last digit) has passed with no update since the previous due date / no MCS-150 date on file | +18 / +12 |
 | Free webmail contact address | +8 |
 | PO box, incomplete or undeliverable address, or no phone | +10 |
 | Involuntary suspension notice in the last 12 months | +20 |
