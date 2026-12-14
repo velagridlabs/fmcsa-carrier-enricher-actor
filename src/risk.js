@@ -5,6 +5,7 @@
  * data actually returned: an unavailable or skipped dataset never adds or removes points.
  */
 import { cleanInt, cleanStr, daysBetween, parseFmcsaDate } from './normalize.js';
+import { isFallbackRow } from './census_fallback.js';
 
 const FREE_WEBMAIL_DOMAINS = new Set([
     'gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'aol.com', 'live.com', 'msn.com',
@@ -155,8 +156,9 @@ function censusRules(record, { authority, authorityHistory }, asOf, add) {
     const statusCode = upper(record.status_code);
     const isActive = statusCode === 'A';
     const isUnsatisfactory = upper(record.safety_rating) === 'U';
-    // Stability credits must never offset an inactive or Unsatisfactory-rated registration.
-    const creditEligible = isActive && !isUnsatisfactory;
+    // Stability credits must never offset an inactive or Unsatisfactory-rated registration, nor apply to an SMS
+    // census fallback row (T-067), which has no safety rating to rule that out.
+    const creditEligible = isActive && !isUnsatisfactory && !isFallbackRow(record);
 
     if (!isActive) {
         const desc = {

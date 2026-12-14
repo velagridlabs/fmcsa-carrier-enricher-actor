@@ -130,3 +130,19 @@ test('end to end: delta mode over three runs with a real named store delivers an
         await rm(account, { recursive: true, force: true });
     }
 });
+
+test('end to end: census 429 (T-067) delivers SMS census rows unbilled and reports the outage', async () => {
+    const run = await runActor({ dotNumbers: ['1000004', '3101987', '999001'] }, { mode: 'census429' });
+    assert.equal(run.charged, 0);
+    assert.equal(run.items.length, 3);
+    assert.ok(run.items.every((i) => i.status === 'error'));
+    const byDot = Object.fromEntries(run.items.map((i) => [i.inputValue, i]));
+    assert.equal(byDot['1000004'].legalName, 'SMS CARRIER 1000004');
+    assert.equal(byDot['3101987'].dotNumber, '3101987');
+    assert.ok(byDot['1000004'].enrichmentWarnings.some((w) => w.includes('kjg3-diqy')));
+    assert.equal(byDot['999001'].legalName, null);
+    assert.match(byDot['999001'].enrichmentWarnings.join(' '), /monthly census of active carriers/);
+    // The census was paused after its first 429 burst, not queried once per carrier.
+    assert.match(run.log, /not querying it for 30 s/);
+    assert.match(run.log, /backup census \(kjg3-diqy\)/);
+});

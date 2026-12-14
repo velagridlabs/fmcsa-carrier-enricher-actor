@@ -312,7 +312,8 @@ export async function main() {
     log.info('Run finished', summary);
 
     if (summary.ok === 0 && summary.notFound === 0 && summary.upstreamErrors > 0 && !summary.deltaSkippedUnchanged) {
-        await Actor.fail('FMCSA data service was unavailable for every lookup. Nothing was charged.');
+        await Actor.fail('FMCSA data service was unavailable for every lookup. Nothing was charged. Any row filled in '
+            + 'from FMCSA\'s backup census (kjg3-diqy) carries status "error" and a warning; re-run for the full records.');
         return;
     }
 

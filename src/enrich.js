@@ -22,6 +22,8 @@ import {
     parseFmcsaDate,
 } from './normalize.js';
 import { evaluateRisk } from './risk.js';
+import { UpstreamError } from './socrata.js';
+import { FALLBACK_WARNING, SMS_CENSUS_DATASET, smsRowToCensus } from './census_fallback.js';
 
 export const CARRIERSHIELD_BASE = 'https://carriershield.velagridlabs.com/carrier/';
 export const OOS_STATUS_LABEL = 'Out of Service (federal order)';
@@ -29,6 +31,28 @@ export const AUTHORITY_INACTIVE_STATUS_LABEL = 'Authority Inactive';
 export const AUTHORITY_PENDING_STATUS_LABEL = 'Authority Pending';
 // Dating the authority is an extra: a slow history file must not hold up the record for long.
 const AUTHORITY_HISTORY_LIMITS = Object.freeze({ timeoutMs: 15_000, maxAttempts: 2 });
+const SMS_CENSUS_LIMITS = Object.freeze({ timeoutMs: 15_000, maxAttempts: 2 });
+
+/**
+ * The census did not answer a USDOT lookup: read the carrier from the SMS census (T-067). A USDOT it does not
+ * list, or no answer from it either, stays an upstream failure (never "not found").
+ */
+async function censusFallback(dot, cause, client) {
+    let rows;
+    try {
+        rows = await client.query('smsCensus', queries.smsCensusByDot(dot), SMS_CENSUS_LIMITS);
+    } catch (err) {
+        const reason = err?.name === 'UpstreamError' ? err.message : 'Unexpected response.';
+        throw new UpstreamError(`${cause.message} FMCSA's backup census (${SMS_CENSUS_DATASET}) did not answer `
+            + `either: ${reason} Not checked; this does not mean the carrier does not exist.`);
+    }
+    const row = rows.find((r) => canonicalId(r.dot_number) === dot);
+    if (!row) {
+        throw new UpstreamError(`${cause.message} USDOT ${dot} is not in FMCSA's monthly census of active carriers `
+            + `(${SMS_CENSUS_DATASET}) either, so it may be inactive; not checked until the full census answers.`);
+    }
+    return [{ row: smsRowToCensus(row), docketNumber: null, warnings: [FALLBACK_WARNING], censusFallback: true }];
+}
 
 /**
  * The headline status label. The census USDOT label ("Active") is kept in usdotStatusLabel; the headline never
@@ -137,7 +161,13 @@ export async function resolveInput(item, { client, options }) {
     // `lookup` is how to query; `type` is the input list the value came from.
     const lookup = item.lookup ?? item.type;
     if (lookup === 'dot') {
-        const rows = await client.query('census', queries.censusByDot(item.value));
+        let rows;
+        try {
+            rows = await client.query('census', queries.censusByDot(item.value));
+        } catch (err) {
+            if (err?.name !== 'UpstreamError') throw err;
+            return censusFallback(item.value, err, client);
+        }
         return rows.slice(0, 1).map((row) => ({ row, docketNumber: null, warnings: [] }));
     }
 
@@ -233,9 +263,14 @@ export async function enrichCarrier(item, match, { client, options, asOf = new D
 
     const allFailed = requested > 0 && failed === requested;
     if (allFailed) warnings.push('All requested supplemental datasets failed. This record was not billed.');
+    const risk = evaluateRisk({
+        record: match.row, insurance, revocations, crashes, outOfService, authority, authorityHistory,
+    }, { asOf });
+    // A partial census record from the fallback never reads LOW (CarrierShield reports it INCOMPLETE).
+    if (match.censusFallback && risk.riskLevel === 'LOW') risk.riskLevel = null;
 
     return {
-        ...baseRecord(item, { status: allFailed ? 'error' : 'ok', warnings, asOf }),
+        ...baseRecord(item, { status: allFailed || match.censusFallback ? 'error' : 'ok', warnings, asOf }),
         ...carrier,
         // The census USDOT status is kept in statusCode / usdotStatusLabel; the label never reads "Active" over
         // an out-of-service order or inactive operating authority.
@@ -251,9 +286,7 @@ export async function enrichCarrier(item, match, { client, options, asOf = new D
         crashes,
         outOfService,
         operatingAuthority: authority,
-        ...evaluateRisk({
-            record: match.row, insurance, revocations, crashes, outOfService, authority, authorityHistory,
-        }, { asOf }),
+        ...risk,
         carrierShieldUrl: `${CARRIERSHIELD_BASE}${dot}`,
     };
 }

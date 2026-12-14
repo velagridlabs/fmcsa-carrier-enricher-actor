@@ -40,6 +40,11 @@ export function censusByDot(dot) {
     return { dot_number: assertDigits(dot), $limit: 1 };
 }
 
+/** kjg3-diqy (SMS census): dot_number is text, passed as a plain parameter (no SoQL interpolation). */
+export function smsCensusByDot(dot) {
+    return { dot_number: assertDigits(dot), $limit: 5 };
+}
+
 export function censusByDocket({ prefix, number }) {
     if (!['MC', 'MX', 'FF'].includes(prefix)) throw new Error('Unsupported docket prefix.');
     const values = quotedList(paddedVariants(number, [6, 7]));

@@ -8,6 +8,19 @@ globalThis.fetch = async (input) => {
     const url = new URL(input);
     if (url.hostname !== 'data.transportation.gov') throw new Error(`unexpected host ${url.hostname}`);
     const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (mode === 'census429' && url.pathname.endsWith('/az4n-8mr2.json')) {
+        // T-067: the census answers 429 to everything; the SMS census lists USDOTs not starting with 9.
+        return new Response(JSON.stringify({ message: 'Too many requests' }), { status: 429 });
+    }
+    if (url.pathname.endsWith('/kjg3-diqy.json')) {
+        const dot = url.searchParams.get('dot_number');
+        return json(dot && !dot.startsWith('9') ? [{
+            dot_number: dot, legal_name: `SMS CARRIER ${dot}`, carrier_operation: 'A', phy_street: '1 MAIN ST',
+            phy_city: 'OMAHA', phy_state: 'NE', telephone: '(402) 555-0100', email_address: 'ops@example.com',
+            mcs150_date: '30-APR-22', add_date: '22-JAN-02', nbr_power_unit: '2', driver_total: '1',
+            authorized_for_hire: 'true',
+        }] : []);
+    }
     if (url.pathname.endsWith('/az4n-8mr2.json')) {
         const dot = url.searchParams.get('dot_number');
         // USDOT numbers starting with 9 do not exist.
